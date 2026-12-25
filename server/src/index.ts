@@ -8,6 +8,18 @@ export interface Env {
   TURN_KEY_TOKEN?: string;
   // The public half of the release key. Without it this server hands out no updates.
   RELEASE_PUB?: string;
+  // The relay key. When it is set, only hosts and clients that send it are let in, so nobody
+  // else can use this relay (and its TURN allowance) for computers of their own.
+  RELAY_KEY?: string;
+}
+
+// True when the request carries the relay key, or when this relay asks for none.
+function allowed(req: Request, env: Env): boolean {
+  const key = env.RELAY_KEY?.trim();
+  if (!key) return true;
+  const given = new TextEncoder().encode((req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, ""));
+  const wanted = new TextEncoder().encode(key);
+  return given.byteLength === wanted.byteLength && crypto.subtle.timingSafeEqual(given, wanted);
 }
 
 const MAX_MESSAGE = 64 * 1024;
@@ -25,6 +37,7 @@ export default {
     const m = url.pathname.match(/^\/v1\/(host|client)\/([0-9a-f]{32})$/);
     if (!m) return new Response(url.pathname === "/" ? "ok" : "not found", { status: url.pathname === "/" ? 200 : 404 });
     if (req.headers.get("Upgrade") !== "websocket") return new Response("expected a websocket", { status: 426 });
+    if (!allowed(req, env)) return new Response("this relay needs its key", { status: 401 });
     return env.ROOMS.get(env.ROOMS.idFromName(m[2])).fetch(req);
   },
 };

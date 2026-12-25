@@ -1,6 +1,6 @@
 [package]
 name = "karst"
-version = "0.5.1"
+version = "0.5.4"
 license = "Apache-2.0"
 edition = "2021"
 

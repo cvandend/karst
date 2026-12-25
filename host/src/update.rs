@@ -89,7 +89,7 @@ fn signed_text(m: &str) -> String {
 
 /// The web address of the server, from the address the sessions use.
 pub fn http_base(server: &str) -> String {
-    server.replacen("wss://", "https://", 1).replacen("ws://", "http://", 1)
+    crate::relay_parts(server).0.replacen("wss://", "https://", 1).replacen("ws://", "http://", 1)
 }
 
 pub fn release_pub() -> Option<Vec<u8>> {

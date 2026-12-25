@@ -167,8 +167,11 @@ pub struct Stream {
 
 /// The picture sizes to choose from, as a share of the screen's height, smallest first.
 const LEVELS: [(u32, u32); 3] = [(1, 2), (2, 3), (1, 1)];
-/// Bits per second that a picture needs for each of its pixels to look right while it moves.
-const BITS_PER_PIXEL: f64 = 0.55;
+/// Bits per second that a picture needs for each of its pixels before a smaller one serves
+/// better. A screen is mostly text and mostly still: a smaller picture blurs the text for
+/// good, while a full one on too few bits is only coarse for a moment after a change and
+/// then sharpens. So the full size is kept down to quite a slow connection.
+const BITS_PER_PIXEL: f64 = 0.25;
 
 impl Stream {
     /// `paced` says that this session's packets are held to the estimated speed of the connection.

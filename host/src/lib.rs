@@ -124,6 +124,12 @@ pub fn load_state() -> Result<State> {
 /// A relay's address as it is kept: wss://… without a slash at the end. A plain name or an
 /// https address is taken to mean the same relay.
 pub fn tidy_relay(text: &str) -> String {
+    // A relay that asks for a key has it after a #, and it stays there.
+    if let Some((address, key)) = text.trim().split_once('#') {
+        let address = tidy_relay(address);
+        let key = key.trim();
+        return if address.is_empty() || key.is_empty() { address } else { format!("{address}#{key}") };
+    }
     let text = text.trim().trim_end_matches('/');
     if text.is_empty() {
         return String::new();
@@ -138,6 +144,17 @@ pub fn tidy_relay(text: &str) -> String {
         return text.to_string();
     }
     format!("wss://{text}")
+}
+
+/// A relay's address as it is stored, taken apart: where it is, and the key it asks for, if
+/// any. The two travel together (in the pairing code too), so a phone that knows the relay
+/// also knows its key.
+pub fn relay_parts(server: &str) -> (&str, Option<&str>) {
+    match server.split_once('#') {
+        Some((address, key)) if !key.is_empty() => (address, Some(key)),
+        Some((address, _)) => (address, None),
+        None => (server, None),
+    }
 }
 
 /// What this computer is called, for the list on the phone.

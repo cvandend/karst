@@ -116,6 +116,16 @@ npx wrangler secret put TURN_KEY_TOKEN
 
 Without these the relay hands out STUN only.
 
+To restrict the relay to your own hosts and clients, set a relay key (any random string):
+
+```
+npx wrangler secret put RELAY_KEY
+```
+
+With `RELAY_KEY` set, the relay answers 401 to every host and client WebSocket that does not
+send `Authorization: Bearer <key>`. Hosts take the key as a fragment of the relay address
+(`wss://...#<key>`), and pass it to clients in the pairing code and at each session.
+
 ### 2. Build the host
 
 ```
@@ -129,14 +139,14 @@ Windows (elevates once, installs a service under `%ProgramFiles%\Karst`, state i
 `%ProgramData%\Karst`):
 
 ```
-.\install-service.ps1 wss://karst-relay.<subdomain>.workers.dev
+.\install-service.ps1 "wss://karst-relay.<subdomain>.workers.dev#<relay key>"
 ```
 
 macOS (installs `~/Applications/Karst.app` and a per-user LaunchAgent, state in
 `~/Library/Application Support/Karst`):
 
 ```
-bash mac-install.sh wss://karst-relay.<subdomain>.workers.dev
+bash mac-install.sh "wss://karst-relay.<subdomain>.workers.dev#<relay key>"
 ```
 
 The macOS installer signs the app with a self-signed certificate that it creates on first run,
@@ -152,6 +162,10 @@ window. This is experimental.
 cd android
 ./gradlew :app:assembleRelease
 ```
+
+The release build is signed with the keystore named by `karst.keystore` and
+`karst.keystorePassFile` in `~/.gradle/gradle.properties` (PKCS12, key alias `karst`), or with
+the local debug key if these are not set.
 
 On the host, choose **Pair a new phone** in the tray or menu bar (or run `karst pair`) and scan
 the QR code in the app. The code includes the relay address.
@@ -212,8 +226,9 @@ To use GitHub Releases of a fork instead, attach the files in `out` to a release
 - One display per session
 - macOS host: no single-window mode, resolution switching, input blocking or screen blanking
 - The macOS app is not notarized
-- The relay does not authenticate hosts beyond their own key: anyone who knows a relay's URL
-  can register a host on it
+- Without `RELAY_KEY`, anyone who knows a relay's URL can register a host on it
+- Release hosting on the relay (`/v1/update/...`) is readable without the relay key; uploads
+  need a signature of the release key
 
 ## License
 

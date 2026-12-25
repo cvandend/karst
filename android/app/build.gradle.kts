@@ -11,11 +11,28 @@ android {
         applicationId = "net.zorglub.karst"
         minSdk = 28
         targetSdk = 36
-        versionCode = 29
-        versionName = "0.9.0"
+        versionCode = 30
+        versionName = "0.9.1"
         // Where computers are looked for that were paired before pairing codes named their
         // relay. Empty for everyone else: set karst.legacyRelay in ~/.gradle/gradle.properties.
         buildConfigField("String", "LEGACY_RELAY", "\"${providers.gradleProperty("karst.legacyRelay").orNull ?: ""}\"")
+    }
+
+    // The release key lives outside the repository. Name it in ~/.gradle/gradle.properties:
+    //   karst.keystore=/path/to/karst-release.jks        (PKCS12, key alias "karst")
+    //   karst.keystorePassFile=/path/to/keystore.pass    (one line: the password)
+    // Without these the release build is signed with this computer's debug key.
+    val keystore = providers.gradleProperty("karst.keystore").orNull
+    signingConfigs {
+        if (keystore != null) {
+            create("release") {
+                val password = file(providers.gradleProperty("karst.keystorePassFile").get()).readText().trim()
+                storeFile = file(keystore)
+                storePassword = password
+                keyAlias = "karst"
+                keyPassword = password
+            }
+        }
     }
 
     buildTypes {
@@ -23,8 +40,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Signed with this computer's debug key until there is a release key.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             // Phones only. -Pemu adds x86_64, to try the release build in the emulator.
             ndk { abiFilters += if (project.hasProperty("emu")) listOf("arm64-v8a", "x86_64") else listOf("arm64-v8a") }
         }

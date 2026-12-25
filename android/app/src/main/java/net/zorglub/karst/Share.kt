@@ -128,7 +128,7 @@ class ShareOffer(private val context: Context, private val secret: ByteArray, pr
 
     fun start() {
         socket = Relay.http.newWebSocket(
-            Request.Builder().url(relayUrl(relay, "host", id)).build(),
+            relayRequest(relay, "host", id),
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val msg = runCatching { JSONObject(text) }.getOrNull() ?: return

@@ -484,8 +484,16 @@ impl Ctx {
 }
 
 async fn signalling(ctx: &Arc<Ctx>) -> Result<()> {
-    let url = format!("{}/v1/host/{}", ctx.server, ctx.id.host_id);
-    let (ws, _) = tokio_tungstenite::connect_async(&url).await.context("cannot reach the server")?;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let (address, key) = relay_parts(&ctx.server);
+    let mut request = format!("{address}/v1/host/{}", ctx.id.host_id).into_client_request().context("the relay's address cannot be right")?;
+    if let Some(key) = key {
+        request.headers_mut().insert("Authorization", format!("Bearer {key}").parse().context("the relay key cannot be right")?);
+    }
+    let (ws, _) = tokio_tungstenite::connect_async(request).await.map_err(|e| match e {
+        tokio_tungstenite::tungstenite::Error::Http(r) if r.status() == 401 => anyhow!("the relay did not accept the relay key: karst relay ADDRESS#KEY"),
+        e => anyhow::Error::from(e).context("cannot reach the server"),
+    })?;
     let (mut sink, mut stream) = ws.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     *ctx.out.lock().unwrap() = Some(tx);
@@ -1011,6 +1019,7 @@ async fn run(
                     // Once a second: what is being sent, for the phone's session information.
                     if let Some(v) = video.as_mut() {
                         let info = v.info();
+                        if let Some(e) = estimate.as_ref() { e.offer(info.kbps as f64 * 1000.0); }
                         let est = estimate.as_ref().map(|e| (e.bitrate() / 1000.0) as u32).unwrap_or(0);
                         // Once the estimate has had time to find its level, it is noted for next time.
                         if ticks > 300 && ticks % 100 == 10 {
@@ -1018,7 +1027,7 @@ async fn run(
                                 video::carried(e.bitrate());
                             }
                         }
-                        if ticks % 100 == 10 && std::env::var("KARST_TRACE").is_ok() {
+                        if std::env::var("KARST_TRACE").is_ok_and(|t| t == "2" || ticks % 100 == 10) {
                             let loss = estimate.as_ref().map(|e| e.loss() * 100.0).unwrap_or(0.0);
                             log!("video: {} x {}, {} kbit/s, {} fps, connection about {est} kbit/s, {loss:.1} % lost", info.width, info.height, info.kbps, info.fps);
                         }

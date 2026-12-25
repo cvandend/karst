@@ -213,7 +213,7 @@ class Relay(relay: String, hostId: String, private val onEvent: (JSONObject) -> 
     }
 
     private val socket: WebSocket = http.newWebSocket(
-        Request.Builder().url(relayUrl(relay, "client", hostId)).build(),
+        relayRequest(relay, "client", hostId),
         object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 runCatching { JSONObject(text) }.getOrNull()?.let(onEvent)
@@ -234,9 +234,18 @@ class Relay(relay: String, hostId: String, private val onEvent: (JSONObject) -> 
 }
 
 /** Where a computer, or a phone that wants to reach it, connects to at a relay. */
-fun relayUrl(relay: String, side: String, hostId: String): String =
+/**
+ * The request that opens the connection to a relay. A relay that asks for a key has it after
+ * a # in its address; it is sent along, and never as part of the address itself.
+ */
+fun relayRequest(relay: String, side: String, hostId: String): Request {
+    val address = relay.substringBefore('#')
+    val key = relay.substringAfter('#', "")
     // An address nothing can be made of still has to give a request, which then simply fails.
-    "${relay.ifEmpty { "wss://relay.invalid" }}/v1/$side/$hostId"
+    val request = Request.Builder().url("${address.ifEmpty { "wss://relay.invalid" }}/v1/$side/$hostId")
+    if (key.isNotEmpty()) request.header("Authorization", "Bearer $key")
+    return request.build()
+}
 
 /** True for the address of a relay as a code may carry it. */
 fun isRelay(text: String) = (text.startsWith("wss://") || text.startsWith("ws://")) && text.length in 8..200 && text.none { it.isWhitespace() || it.isISOControl() }

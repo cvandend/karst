@@ -388,6 +388,13 @@ impl Encoder {
             set(codec, &CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32));
             // Key frames are large. They are made when the phone asks for one, not by the clock.
             set(codec, &CODECAPI_AVEncMPVGOPSize, VARIANT::from(3600u32));
+            // A screen, not a camera: mostly still, with sharp edges. Encoders that know the
+            // difference spend their bits on getting still parts sharp.
+            let screen = set(codec, &CODECAPI_AVScenarioInfo, VARIANT::from(eAVScenarioInfo_DisplayRemoting.0 as u32));
+            let care = set(codec, &CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(100u32));
+            if std::env::var("KARST_TRACE").is_ok() {
+                eprintln!("encoder {name}: screen content {screen}, quality over speed {care}");
+            }
         };
         if let Some(codec) = &codec {
             tune(codec);
@@ -607,6 +614,10 @@ unsafe fn run(control: &Control, out: &UnboundedSender<Event>) -> Result<()> {
         let mut next = Instant::now();
         let mut last_fed = Instant::now();
         let mut starved = Instant::now();
+        // After a change the picture is coarse at first. It is then sent again at full pace,
+        // each time sharper, until there is nothing left to improve.
+        let mut refine_until = Instant::now();
+        let mut small = 0u32;
         loop {
             if control.stop.load(Ordering::Relaxed) {
                 return Ok(());
@@ -637,9 +648,12 @@ unsafe fn run(control: &Control, out: &UnboundedSender<Event>) -> Result<()> {
             if bitrate.abs_diff(encoder.bitrate) * 20 > encoder.bitrate {
                 encoder.set_bitrate(bitrate);
             }
+            // A picture far below its share of the bits has nothing left to improve.
+            let little = (bitrate / control.fps.load(Ordering::Relaxed).clamp(1, 60) / 32).clamp(300, 1500) as usize;
             encoder.pump(|data, key, time| {
                 running = true;
                 failures = 0;
+                small = if data.len() < little { small + 1 } else { 0 };
                 let _ = out.send(Event::Frame { data, key, time: (time * 9 / 1000) as u32 });
             })?;
 
@@ -665,7 +679,8 @@ unsafe fn run(control: &Control, out: &UnboundedSender<Event>) -> Result<()> {
             let key = control.key.load(Ordering::Relaxed);
             // A still screen is sent again now and then: each time it gets sharper, and the
             // phone sees that the connection is alive.
-            let again = last_fed.elapsed() > Duration::from_millis(500);
+            let refining = now < refine_until && small < 5;
+            let again = refining || last_fed.elapsed() > Duration::from_millis(500);
             if !(fresh || key || again) {
                 continue;
             }
@@ -683,6 +698,10 @@ unsafe fn run(control: &Control, out: &UnboundedSender<Event>) -> Result<()> {
             }
             let texture = converter.convert()?;
             encoder.feed(&texture, begun.elapsed().as_nanos() as i64 / 100)?;
+            if fresh || key {
+                refine_until = now + Duration::from_secs(10);
+                small = 0;
+            }
             fresh = false;
             last_fed = Instant::now();
             let fps = control.fps.load(Ordering::Relaxed).clamp(1, 60);

@@ -23,6 +23,8 @@ pub struct Estimate {
     /// Until when a burst of our own making (a key frame, a new picture size) is on its way,
     /// in milliseconds since the estimate was made.
     burst_until: AtomicU64,
+    /// What karstd was sending over the last second, in bits per second.
+    offered: AtomicU64,
     born: Option<Instant>,
 }
 
@@ -36,6 +38,11 @@ impl Estimate {
 
     fn in_burst(&self) -> bool {
         self.born.is_some_and(|born| (born.elapsed().as_millis() as u64) < self.burst_until.load(Ordering::Relaxed))
+    }
+
+    /// Says how much is being sent, so that a fall of the estimate can be told from a still screen.
+    pub fn offer(&self, bits: f64) {
+        self.offered.store(bits.to_bits(), Ordering::Relaxed);
     }
 
     pub fn bitrate(&self) -> f64 {
@@ -60,6 +67,10 @@ pub struct Published<E: BandwidthEstimator> {
     inner: E,
     estimate: Arc<Estimate>,
     held: f64,
+    /// How far the estimate may go: what the connection has been seen to carry in this session, and a little more.
+    proven: f64,
+    /// Where the estimate started: it may come back up to here without proof.
+    start: f64,
     settled: Instant,
     /// When packets arrived at the phone lately, and how large they were.
     arrived: VecDeque<(Instant, usize)>,
@@ -71,7 +82,7 @@ impl<E: BandwidthEstimator> Published<E> {
     pub fn new(inner: E) -> (Self, Arc<Estimate>) {
         let estimate = Arc::new(Estimate { born: Some(Instant::now()), ..Default::default() });
         let held = inner.target_bitrate();
-        let this = Published { inner, estimate: estimate.clone(), held, settled: Instant::now(), arrived: VecDeque::new() };
+        let this = Published { inner, estimate: estimate.clone(), held, proven: 0.0, start: held, settled: Instant::now(), arrived: VecDeque::new() };
         this.publish();
         (this, estimate)
     }
@@ -85,8 +96,22 @@ impl<E: BandwidthEstimator> Published<E> {
         let loss = self.inner.stats().packet_loss.unwrap_or(0.0);
         let passed = now.duration_since(self.settled).as_secs_f64();
         self.settled = now;
-        let loaded = received >= self.held * 0.4 && !self.estimate.in_burst();
-        if target >= self.held || loss > 0.03 || loaded {
+        // A screen sends in short bursts: a click, a window that opens. What arrived within
+        // half a second of such a burst shows what the connection can carry.
+        let lately = self.arrived.iter().filter(|(at, _)| now.duration_since(*at).as_secs_f64() <= 0.5).map(|(_, size)| *size as f64 * 8.0).sum::<f64>() / 0.5;
+        // Reports can come in bunches, so such a short look is taken as it is and not stretched.
+        self.proven = self.proven.max(received * 1.5).max(lately);
+        // What counts is how much was sent, not only how much arrived: on a connection that
+        // carries far less than the estimate, little arrives, and that is the very moment the
+        // estimate has to come down. Mobile networks hold such packets back for seconds
+        // instead of losing them.
+        let offered = f64::from_bits(self.estimate.offered.load(Ordering::Relaxed));
+        let loaded = received.max(offered) >= self.held * 0.4 && !self.estimate.in_burst();
+        if target >= self.held {
+            // The estimator also climbs while the screen stands still and nothing is tested.
+            // The estimate only follows it as far as the connection has shown it can go.
+            self.held = target.min(self.held.max(self.start).max(self.proven));
+        } else if loss > 0.03 || loaded {
             self.held = target;
         } else {
             // About a twentieth a second: after half a minute of standing still, little is

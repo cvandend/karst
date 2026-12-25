@@ -339,7 +339,8 @@ fn main() -> Result<()> {
             None => {
                 match load_state()?.server {
                     s if s.is_empty() => println!("Karst has no relay yet. Set one with: karst relay wss://your-relay.example"),
-                    s => println!("{s}"),
+                    // The key is not shown: it is as good as a password to the relay.
+                    s => println!("{}{}", relay_parts(&s).0, if relay_parts(&s).1.is_some() { " (with a relay key)" } else { "" }),
                 }
                 Ok(())
             }
@@ -348,7 +349,9 @@ fn main() -> Result<()> {
                 state.server = tidy_relay(address);
                 save_state(&state)?;
                 // A running Karst notices by itself and moves over.
-                println!("Karst now uses {}. Phones that were paired before have to be paired again.", state.server);
+                let (address, key) = relay_parts(&state.server);
+                println!("Karst now uses {address}{}.", if key.is_some() { " with a relay key" } else { "" });
+                println!("Phones learn of it the next time they connect; after moving to another relay they have to be paired again.");
                 Ok(())
             }
         },
