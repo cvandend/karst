@@ -220,13 +220,122 @@ pub fn latest(base: &str) -> Result<Option<(String, Manifest)>> {
     Ok(Some((envelope, m)))
 }
 
+// ── Where releases come from ──────────────────────────────────────────────────
+
+/// The project's releases on GitHub. A fork that publishes its own names its own place here,
+/// or in KARST_RELEASES when building.
+pub const RELEASES: &str = match option_env!("KARST_RELEASES") {
+    Some(place) => place,
+    None => "https://github.com/cvandend/karst/releases",
+};
+
+/// KARST_RELEASES at run time is for trying updates out against another place. It is no way
+/// in for a stranger: a release still has to carry the release key's signature.
+fn releases() -> String {
+    std::env::var("KARST_RELEASES").unwrap_or_else(|_| RELEASES.to_string()).trim_end_matches('/').to_string()
+}
+
+/// The name of a release's list among the files of a GitHub release.
+pub fn list_name(target: &str) -> String {
+    format!("karst-{target}.json")
+}
+
+/// The name of one program there. Windows and the Mac both have a karstd, so each says whose it is.
+pub fn file_name(target: &str, name: &str) -> String {
+    format!("{target}-{name}")
+}
+
+/// A release can be at the project's page on GitHub, and at the computer's own relay for
+/// someone who publishes their own builds there.
+pub enum Source {
+    Project,
+    Relay(String),
+}
+
+pub struct Found {
+    pub source: Source,
+    pub envelope: String,
+    pub m: Manifest,
+}
+
+/// The newest release for this computer, wherever it is. A list that is not signed with this
+/// Karst's release key counts as no release at all: that is how a self-built Karst passes
+/// over the project's releases.
+pub fn newest(server: &str) -> Result<Option<Found>> {
+    let project = get_text(&format!("{}/latest/download/{}", releases(), list_name(TARGET))).map(|text| {
+        text.and_then(|envelope| open(&envelope).ok().map(|m| Found { source: Source::Project, envelope, m }))
+    });
+    let base = http_base(server);
+    let relay = latest(&base).map(|found| found.map(|(envelope, m)| Found { source: Source::Relay(base.clone()), envelope, m }));
+    match (project, relay) {
+        (Ok(a), Ok(b)) => Ok(match (a, b) {
+            (Some(a), Some(b)) => Some(if b.m.n > a.m.n { b } else { a }),
+            (a, b) => a.or(b),
+        }),
+        // One place that cannot be reached does not stand in the way of the other.
+        (Ok(Some(a)), Err(_)) => Ok(Some(a)),
+        (Err(_), Ok(Some(b))) => Ok(Some(b)),
+        (Err(e), _) | (_, Err(e)) => Err(e),
+    }
+}
+
+/// Fetches one program of a release and checks it against the signed list.
+pub fn get_file(found: &Found, f: &FileEntry) -> Result<Vec<u8>> {
+    let data = match &found.source {
+        Source::Project => {
+            let url = format!("{}/download/v{}/{}", releases(), found.m.v, file_name(&found.m.os, &f.name));
+            ureq::get(&url).call()?.body_mut().with_config().limit(f.size + 1).read_to_vec()?
+        }
+        Source::Relay(base) => {
+            let mut data = Vec::with_capacity(f.size as usize);
+            for hash in &f.parts {
+                data.extend_from_slice(&get_part(base, hash)?);
+            }
+            data
+        }
+    };
+    if data.len() as u64 != f.size || sha(&data) != f.sha256 {
+        bail!("{} of the release arrived damaged", f.name);
+    }
+    Ok(data)
+}
+
+/// Writes a release as the files of a GitHub release: the signed list, and each program.
+pub fn write_files(dir: &Path, target: &str, out: &Path) -> Result<Manifest> {
+    let (envelope, _) = make(dir, target)?;
+    let m = open_for(&envelope, target)?;
+    std::fs::create_dir_all(out)?;
+    std::fs::write(out.join(list_name(target)), &envelope)?;
+    for f in &m.files {
+        std::fs::copy(dir.join(&f.name), out.join(file_name(target, &f.name))).map_err(|e| anyhow!("{}: {e}", f.name))?;
+    }
+    Ok(m)
+}
+
+/// Reads such files back, as what a relay takes: the signed list and every part by its hash.
+pub fn read_files(out: &Path, target: &str) -> Result<(String, Vec<(String, Vec<u8>)>)> {
+    let envelope = std::fs::read_to_string(out.join(list_name(target))).map_err(|e| anyhow!("{}: {e}", list_name(target)))?;
+    let m = open_for(&envelope, target)?;
+    let mut parts = Vec::new();
+    for f in &m.files {
+        let data = std::fs::read(out.join(file_name(target, &f.name))).map_err(|e| anyhow!("{}: {e}", f.name))?;
+        if sha(&data) != f.sha256 {
+            bail!("{} is not the file the list was made for", f.name);
+        }
+        for chunk in data.chunks(PART) {
+            parts.push((sha(chunk), chunk.to_vec()));
+        }
+    }
+    Ok((envelope, parts))
+}
+
 /// For someone who asks at the computer whether there is a newer Karst: whether there is one,
 /// and a sentence to show. `dir` is where this Karst keeps what it has installed.
 pub fn check(dir: &Path) -> (bool, String) {
     let server = crate::load_state().map(|s| s.server).unwrap_or_default();
     let skipped: Vec<u64> = std::fs::read_to_string(dir.join("update-skip.txt")).unwrap_or_default().lines().filter_map(|l| l.trim().parse().ok()).collect();
-    match latest(&http_base(&server)) {
-        Ok(Some((_, m))) if m.n > installed(dir) && !skipped.contains(&m.n) => {
+    match newest(&server).map(|found| found.map(|f| f.m)) {
+        Ok(Some(m)) if m.n > installed(dir) && !skipped.contains(&m.n) => {
             (true, format!("Karst v{} is available. It will install itself in a minute or two, as soon as no phone is connected.", m.v))
         }
         Ok(_) => (false, format!("You have the latest Karst (v{}).", env!("CARGO_PKG_VERSION"))),

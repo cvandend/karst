@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon/source/karst.svg" width="128" height="128" alt="The Karst logo">
+</p>
+
 # Karst
 
 Karst lets you use your own computer from your phone or tablet: you see its screen, move the
@@ -134,18 +138,40 @@ nothing to type.
 
 ## Updates
 
-A computer looks for a new release at its own relay every six hours and installs it when no
-phone is connected. If the new version does not come online, the old one is put back.
+A computer looks for a new release every six hours and installs it when no phone is connected.
+If the new version does not come online, the old one is put back. You can also ask at any time
+with **Check for updates** in the Karst menu, or with `karst update`.
 
-To publish releases of your own builds, make a release key once:
+Karst looks in two places and takes the newer release:
+
+- the [releases of this project](https://github.com/cvandend/karst/releases) on GitHub
+- your own relay, if you publish your own builds there
+
+Wherever a release comes from, it is only installed when it carries the signature of the
+release key that your Karst was built with. So a ready-made Karst updates itself from this
+project, and a Karst you built with your own key only takes your own releases.
+
+### Publishing your own builds
+
+Make a release key once:
 
 ```
 karst release keygen
 ```
 
 Put its public half in `host/release-key.pub` and in `RELEASE_PUB` in `server/wrangler.jsonc`,
-build again, deploy the relay again, and then run `karst release publish`. Keep the private
-key somewhere safe and never in the repository.
+build again and deploy the relay again. Keep the private key somewhere safe and never in the
+repository. Then, for every release:
+
+```
+karst release make out
+karst release publish --from out
+```
+
+The first command writes the signed list and the programs into the folder `out`. The second
+puts them on your relay. If you would rather use the releases of your own fork on GitHub, add
+the files in `out` to a release with the tag `v` plus the version (for example `v0.5.1`), and
+build Karst with `KARST_RELEASES` set to the address of your releases page.
 
 ## Folders
 

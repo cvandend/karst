@@ -112,8 +112,8 @@ fn sign(app: &Path, data: &Path, version: &str) -> Result<()> {
 /// everything is there and checked.
 fn fetch(data: &Path) -> Result<Option<Manifest>> {
     let server = karst::load_state().map(|s| s.server).unwrap_or_default();
-    let base = update::http_base(&server);
-    let Some((envelope, m)) = update::latest(&base)? else { return Ok(None) };
+    let Some(found) = update::newest(&server)? else { return Ok(None) };
+    let m = found.m.clone();
     if m.n <= update::installed(data) || skipped(data).contains(&m.n) {
         return Ok(None);
     }
@@ -122,17 +122,10 @@ fn fetch(data: &Path) -> Result<Option<Manifest>> {
     std::fs::create_dir_all(&fresh)?;
     for f in &m.files {
         use std::os::unix::fs::PermissionsExt;
-        let mut bytes = Vec::with_capacity(f.size as usize);
-        for hash in &f.parts {
-            bytes.extend_from_slice(&update::get_part(&base, hash)?);
-        }
-        if bytes.len() as u64 != f.size || update::sha(&bytes) != f.sha256 {
-            bail!("{} of the release arrived damaged", f.name);
-        }
-        std::fs::write(fresh.join(&f.name), bytes)?;
+        std::fs::write(fresh.join(&f.name), update::get_file(&found, f)?)?;
         std::fs::set_permissions(fresh.join(&f.name), std::fs::Permissions::from_mode(0o755))?;
     }
-    std::fs::write(fresh.join(update::INSTALLED), envelope)?;
+    std::fs::write(fresh.join(update::INSTALLED), &found.envelope)?;
     // A program that cannot even say its name on this Mac is not let in.
     let out = std::process::Command::new(fresh.join("karstd")).arg("version").output()?;
     let said = String::from_utf8_lossy(&out.stdout);

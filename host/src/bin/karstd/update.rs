@@ -93,8 +93,8 @@ fn old_name(name: &str, n: u64) -> String {
 /// Looks for a release newer than what is installed and fetches it into `update\`. Gives its
 /// manifest when everything is there and checked.
 fn fetch(dir: &Path, server: &str) -> Result<Option<Manifest>> {
-    let base = update::http_base(server);
-    let Some((envelope, m)) = update::latest(&base)? else { return Ok(None) };
+    let Some(found) = update::newest(server)? else { return Ok(None) };
+    let m = found.m.clone();
     if m.n <= update::installed(dir) || skipped(dir).contains(&m.n) {
         return Ok(None);
     }
@@ -102,16 +102,9 @@ fn fetch(dir: &Path, server: &str) -> Result<Option<Manifest>> {
     let _ = std::fs::remove_dir_all(&fresh);
     std::fs::create_dir_all(&fresh)?;
     for f in &m.files {
-        let mut data = Vec::with_capacity(f.size as usize);
-        for hash in &f.parts {
-            data.extend_from_slice(&update::get_part(&base, hash)?);
-        }
-        if data.len() as u64 != f.size || update::sha(&data) != f.sha256 {
-            bail!("{} of the release arrived damaged", f.name);
-        }
-        std::fs::write(fresh.join(&f.name), data)?;
+        std::fs::write(fresh.join(&f.name), update::get_file(&found, f)?)?;
     }
-    std::fs::write(fresh.join(update::INSTALLED), envelope)?;
+    std::fs::write(fresh.join(update::INSTALLED), &found.envelope)?;
     // A program that cannot even say its name on this computer is not let in.
     let out = std::process::Command::new(fresh.join("karstd.exe")).arg("version").output()?;
     let said = String::from_utf8_lossy(&out.stdout);

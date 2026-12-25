@@ -197,8 +197,13 @@ fn cmd_service_install() -> Result<()> {
     // The service does not see the PATH of the person installing it, so ffmpeg moves in too.
     if !programs.join("ffmpeg.exe").exists() {
         let (ok, found) = run("where", &["ffmpeg"])?;
-        let Some(ffmpeg) = found.lines().next().filter(|_| ok) else { bail!("ffmpeg was not found on this computer") };
-        std::fs::copy(ffmpeg.trim(), programs.join("ffmpeg.exe"))?;
+        // Karst does without it: ffmpeg only steps in where the built-in capture cannot work.
+        match found.lines().next().filter(|_| ok) {
+            Some(ffmpeg) => {
+                std::fs::copy(ffmpeg.trim(), programs.join("ffmpeg.exe"))?;
+            }
+            None => println!("ffmpeg was not found on this computer. Karst works without it on most computers."),
+        }
     }
     println!("programs: {}", programs.display());
 
@@ -269,13 +274,34 @@ fn cmd_service_remove() -> Result<()> {
 
 /// `karst release publish` publishes the programs beside this one. With the kind of computer
 /// and a folder, it publishes programs that were built elsewhere, as for a Mac.
-fn cmd_release_publish(target: Option<&str>, dir: Option<&str>) -> Result<()> {
+/// `karst release make OUT` writes the programs beside this one as the files of a GitHub
+/// release, into the folder OUT. With the kind of computer and a folder, it does that for
+/// programs that were built elsewhere.
+fn cmd_release_make(out: &str, target: Option<&str>, dir: Option<&str>) -> Result<()> {
     let target = target.unwrap_or(update::TARGET);
     let dir = match dir {
         Some(d) => std::path::PathBuf::from(d),
         None => std::env::current_exe()?.parent().map(std::path::PathBuf::from).unwrap_or_default(),
     };
-    let (envelope, parts) = update::make(&dir, target)?;
+    let m = update::write_files(&dir, target, std::path::Path::new(out))?;
+    println!("release {} for {target} (number {}) is in {out}: {} and {} program(s).", m.v, m.n, update::list_name(target), m.files.len());
+    println!("Add these files to the GitHub release with the tag v{}.", m.v);
+    Ok(())
+}
+
+/// `karst release publish --from OUT [KIND]` puts a release that `make` wrote on the relay,
+/// the very same one that goes to GitHub.
+fn cmd_release_publish(target: Option<&str>, dir: Option<&str>) -> Result<()> {
+    let from = target == Some("--from");
+    let (target, dir) = if from { (None, dir) } else { (target, dir) };
+    let made = std::env::args().nth(5);
+    let target = if from { made.as_deref().unwrap_or(update::TARGET) } else { target.unwrap_or(update::TARGET) };
+    let dir = match dir {
+        Some(d) => std::path::PathBuf::from(d),
+        None if from => bail!("karst release publish --from OUT [KIND]"),
+        None => std::env::current_exe()?.parent().map(std::path::PathBuf::from).unwrap_or_default(),
+    };
+    let (envelope, parts) = if from { update::read_files(&dir, target)? } else { update::make(&dir, target)? };
     let m = update::open_for(&envelope, target)?;
     // To the relay named in KARST_SERVER, or else to the one this computer uses itself.
     let server = std::env::var("KARST_SERVER").ok().map(|s| tidy_relay(&s)).filter(|s| !s.is_empty()).or_else(|| load_state().ok().map(|s| s.server)).unwrap_or_default();
@@ -351,8 +377,9 @@ fn main() -> Result<()> {
                 println!("{}", update::public_half()?);
                 Ok(())
             }
+            Some("make") => cmd_release_make(args.get(2).map(String::as_str).ok_or_else(|| anyhow!("karst release make OUT [KIND FOLDER]"))?, args.get(3).map(String::as_str), args.get(4).map(String::as_str)),
             Some("publish") => cmd_release_publish(args.get(2).map(String::as_str), args.get(3).map(String::as_str)),
-            _ => bail!("karst release keygen | pub | publish"),
+            _ => bail!("karst release keygen | pub | make OUT | publish"),
         },
         Some("network") => {
             println!("{}", match network_id() { n if n.is_empty() => "not known".to_string(), n => n });
