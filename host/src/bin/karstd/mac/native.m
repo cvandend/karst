@@ -1,0 +1,705 @@
+// The parts of karstd that talk to macOS: the picture of the screen, compressed by the Mac's
+// own encoder, the mouse and keyboard, and the clipboard. The rest of karstd is Rust and calls
+// the plain C functions at the bottom of each section.
+
+#import <CoreImage/CoreImage.h>
+#import <QuartzCore/QuartzCore.h>
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
+#import <CoreMedia/CoreMedia.h>
+#import <Foundation/Foundation.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <VideoToolbox/VideoToolbox.h>
+
+typedef void (*karst_frame_fn)(void *ctx, const uint8_t *data, size_t len, int key, uint32_t time, int width, int height);
+typedef void (*karst_stop_fn)(void *ctx, const char *why);
+
+// ── The screen ──────────────────────────────────────────────────────────────
+
+@interface KarstCapture : NSObject <SCStreamOutput, SCStreamDelegate>
+@end
+
+@implementation KarstCapture {
+    @public
+    void *_ctx;
+    karst_frame_fn _frame;
+    karst_stop_fn _stop;
+    dispatch_queue_t _queue;
+    SCStream *_stream;
+    SCContentFilter *_filter;
+    VTCompressionSessionRef _session;
+    int _encW, _encH;         // the size the encoder was made for
+    int _screenW, _screenH;   // the screen, in the units the pointer is counted in
+    int _wantW, _wantH;       // the size the stream is asked to deliver
+    int _bitrate, _fps;
+    BOOL _keyNext, _ended;
+    CVPixelBufferRef _last;   // the latest picture, to send again when a key frame is asked for
+    CMTime _first;
+    BOOL _hasFirst;
+    CFAbsoluteTime _lastFed;  // when the encoder last got a picture
+    NSMutableData *_out;
+}
+
+- (void)endWith:(NSString *)why {
+    if (_ended) return;
+    _ended = YES;
+    _stop(_ctx, why.UTF8String);
+}
+
+- (void)sizeFor:(int)maxHeight {
+    int w = _screenW, h = _screenH;
+    if (maxHeight > 0 && maxHeight < h) {
+        w = (int)((int64_t)w * maxHeight / h);
+        h = maxHeight;
+    }
+    _wantW = MAX(w & ~1, 64);
+    _wantH = MAX(h & ~1, 64);
+}
+
+- (SCStreamConfiguration *)configuration {
+    SCStreamConfiguration *c = [SCStreamConfiguration new];
+    c.width = _wantW;
+    c.height = _wantH;
+    c.minimumFrameInterval = CMTimeMake(1, MAX(_fps, 1));
+    c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    // The phone draws the pointer itself.
+    c.showsCursor = NO;
+    c.queueDepth = 3;
+    return c;
+}
+
+- (void)start {
+    [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO completionHandler:^(SCShareableContent *content, NSError *error) {
+        dispatch_async(self->_queue, ^{
+            if (error || content.displays.count == 0) {
+                // -3801 is what macOS answers while Screen Recording is not allowed.
+                BOOL denied = error && error.code == -3801;
+                [self endWith:denied ? @"macOS has not allowed Karst to record the screen yet" : (error.localizedDescription ?: @"no screen was found")];
+                return;
+            }
+            SCDisplay *display = content.displays.firstObject;
+            for (SCDisplay *d in content.displays) {
+                if (d.displayID == CGMainDisplayID()) display = d;
+            }
+            self->_filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+            self->_stream = [[SCStream alloc] initWithFilter:self->_filter configuration:[self configuration] delegate:self];
+            NSError *e = nil;
+            if (![self->_stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:self->_queue error:&e]) {
+                [self endWith:e.localizedDescription ?: @"the screen could not be read"];
+                return;
+            }
+            [self->_stream startCaptureWithCompletionHandler:^(NSError *e2) {
+                if (e2) dispatch_async(self->_queue, ^{ [self endWith:e2.localizedDescription]; });
+            }];
+        });
+    }];
+}
+
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+    dispatch_async(_queue, ^{ [self endWith:error.localizedDescription ?: @"the capture stopped"]; });
+}
+
+static void karst_encoded(void *ref, void *frameRef, OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample);
+
+- (BOOL)encoderFor:(int)w height:(int)h {
+    if (_session && w == _encW && h == _encH) return YES;
+    if (_session) {
+        VTCompressionSessionInvalidate(_session);
+        CFRelease(_session);
+        _session = NULL;
+    }
+    // The low-latency mode keeps to the asked number of bits picture by picture.
+    NSDictionary *spec = @{ (id)kVTVideoEncoderSpecification_EnableLowLatencyRateControl: @YES };
+    OSStatus s = VTCompressionSessionCreate(NULL, w, h, kCMVideoCodecType_H264, (__bridge CFDictionaryRef)spec, NULL, NULL, karst_encoded, (__bridge void *)self, &_session);
+    if (s != noErr) {
+        s = VTCompressionSessionCreate(NULL, w, h, kCMVideoCodecType_H264, NULL, NULL, NULL, karst_encoded, (__bridge void *)self, &_session);
+    }
+    if (s != noErr) {
+        [self endWith:[NSString stringWithFormat:@"the encoder could not be started (%d)", (int)s]];
+        return NO;
+    }
+    VTSessionSetProperty(_session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+    VTSessionSetProperty(_session, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
+    VTSessionSetProperty(_session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel);
+    // Key frames are made when the phone asks for one, not by the clock.
+    VTSessionSetProperty(_session, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFNumberRef)@(100000));
+    VTSessionSetProperty(_session, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, (__bridge CFNumberRef)@(3600));
+    VTSessionSetProperty(_session, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFNumberRef)@(_fps));
+    VTSessionSetProperty(_session, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef)@(_bitrate));
+    VTCompressionSessionPrepareToEncodeFrames(_session);
+    _encW = w;
+    _encH = h;
+    _keyNext = YES;
+    return YES;
+}
+
+- (void)encode:(CVPixelBufferRef)pixels at:(CMTime)time {
+    if (_ended) return;
+    int w = (int)CVPixelBufferGetWidth(pixels), h = (int)CVPixelBufferGetHeight(pixels);
+    if (![self encoderFor:w height:h]) return;
+    _lastFed = CFAbsoluteTimeGetCurrent();
+    if (!_hasFirst) {
+        _first = time;
+        _hasFirst = YES;
+    }
+    NSDictionary *options = _keyNext ? @{ (id)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES } : nil;
+    _keyNext = NO;
+    VTCompressionSessionEncodeFrame(_session, pixels, time, kCMTimeInvalid, (__bridge CFDictionaryRef)options, NULL, NULL);
+}
+
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
+    if (type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(sample)) return;
+    // A screen that did not change comes as a sample without a picture.
+    NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample, false);
+    NSNumber *status = attachments.firstObject[SCStreamFrameInfoStatus];
+    if (status && status.integerValue != SCFrameStatusComplete) return;
+    CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(sample);
+    if (!pixels) return;
+    CVPixelBufferRetain(pixels);
+    if (_last) CVPixelBufferRelease(_last);
+    _last = pixels;
+    [self encode:pixels at:CMSampleBufferGetPresentationTimeStamp(sample)];
+}
+
+- (void)encoded:(CMSampleBufferRef)sample {
+    if (_ended) return;
+    CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, false);
+    BOOL key = YES;
+    if (attachments && CFArrayGetCount(attachments) > 0) {
+        CFDictionaryRef d = CFArrayGetValueAtIndex(attachments, 0);
+        key = !CFDictionaryContainsKey(d, kCMSampleAttachmentKey_NotSync) || CFDictionaryGetValue(d, kCMSampleAttachmentKey_NotSync) == kCFBooleanFalse;
+    }
+    static const uint8_t mark[4] = { 0, 0, 0, 1 };
+    [_out setLength:0];
+    CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sample);
+    if (key && format) {
+        // A key frame carries what a decoder needs to begin: the two parameter sets.
+        size_t count = 0;
+        CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, 0, NULL, NULL, &count, NULL);
+        for (size_t i = 0; i < count; i++) {
+            const uint8_t *set = NULL;
+            size_t size = 0;
+            if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, i, &set, &size, NULL, NULL) == noErr) {
+                [_out appendBytes:mark length:4];
+                [_out appendBytes:set length:size];
+            }
+        }
+    }
+    CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sample);
+    size_t total = block ? CMBlockBufferGetDataLength(block) : 0;
+    if (total == 0) return;
+    size_t at = _out.length;
+    [_out setLength:at + total];
+    uint8_t *bytes = (uint8_t *)_out.mutableBytes + at;
+    if (CMBlockBufferCopyDataBytes(block, 0, total, bytes) != noErr) return;
+    // The encoder writes each part's length in front of it; the stream wants a mark there.
+    size_t i = 0;
+    while (i + 4 <= total) {
+        uint32_t len = ((uint32_t)bytes[i] << 24) | ((uint32_t)bytes[i + 1] << 16) | ((uint32_t)bytes[i + 2] << 8) | bytes[i + 3];
+        memcpy(bytes + i, mark, 4);
+        i += 4 + (size_t)len;
+    }
+    CMTime t = CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(sample), _first);
+    double seconds = CMTimeGetSeconds(t);
+    if (!(seconds >= 0)) seconds = 0;
+    _frame(_ctx, _out.bytes, _out.length, key, (uint32_t)(uint64_t)(seconds * 90000.0), _encW, _encH);
+}
+
+static void karst_encoded(void *ref, void *frameRef, OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample) {
+    if (status != noErr || !sample || !CMSampleBufferDataIsReady(sample)) return;
+    KarstCapture *capture = (__bridge KarstCapture *)ref;
+    CFRetain(sample);
+    dispatch_async(capture->_queue, ^{
+        [capture encoded:sample];
+        CFRelease(sample);
+    });
+}
+
+- (void)update:(int)maxHeight bitrate:(int)bitrate fps:(int)fps key:(BOOL)key {
+    if (_ended) return;
+    BOOL reconfigure = NO;
+    if (fps != _fps) {
+        _fps = fps;
+        reconfigure = YES;
+        if (_session) VTSessionSetProperty(_session, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFNumberRef)@(_fps));
+    }
+    if (bitrate != _bitrate) {
+        _bitrate = bitrate;
+        if (_session) VTSessionSetProperty(_session, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef)@(_bitrate));
+    }
+    int w = _wantW, h = _wantH;
+    [self sizeFor:maxHeight];
+    if (w != _wantW || h != _wantH) reconfigure = YES;
+    if (reconfigure && _stream) {
+        [_stream updateConfiguration:[self configuration] completionHandler:^(NSError *e) {}];
+    }
+    if (key) {
+        _keyNext = YES;
+        // On a screen that stands still no new picture would come to carry the key frame.
+        if (_last && (int)CVPixelBufferGetWidth(_last) == _encW) {
+            [self encode:_last at:CMClockGetTime(CMClockGetHostTimeClock())];
+        }
+    }
+}
+
+// A screen that stands still brings no new pictures, and the one the phone has stays as
+// rough as it was first sent. So it is sent again twice a second: each time it gets
+// sharper, and the phone sees that the connection is alive.
+- (void)again {
+    if (_ended) return;
+    if (_last && (int)CVPixelBufferGetWidth(_last) == _encW && CFAbsoluteTimeGetCurrent() - _lastFed > 0.5) {
+        [self encode:_last at:CMClockGetTime(CMClockGetHostTimeClock())];
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), _queue, ^{ [self again]; });
+}
+
+- (void)shutDown {
+    _ended = YES;
+    SCStream *stream = _stream;
+    _stream = nil;
+    if (stream) [stream stopCaptureWithCompletionHandler:^(NSError *e) {}];
+    if (_session) {
+        VTCompressionSessionInvalidate(_session);
+        CFRelease(_session);
+        _session = NULL;
+    }
+    if (_last) {
+        CVPixelBufferRelease(_last);
+        _last = NULL;
+    }
+}
+@end
+
+void karst_screen(int *w, int *h) {
+    CGDirectDisplayID d = CGMainDisplayID();
+    *w = (int)CGDisplayPixelsWide(d);
+    *h = (int)CGDisplayPixelsHigh(d);
+}
+
+void *karst_capture_start(void *ctx, karst_frame_fn frame, karst_stop_fn stop, int maxHeight, int bitrate, int fps) {
+    KarstCapture *c = [KarstCapture new];
+    c->_ctx = ctx;
+    c->_frame = frame;
+    c->_stop = stop;
+    c->_queue = dispatch_queue_create("karst.capture", DISPATCH_QUEUE_SERIAL);
+    c->_bitrate = bitrate;
+    c->_fps = fps;
+    c->_out = [NSMutableData dataWithCapacity:1 << 20];
+    karst_screen(&c->_screenW, &c->_screenH);
+    [c sizeFor:maxHeight];
+    dispatch_async(c->_queue, ^{ [c again]; });
+    [c start];
+    return (__bridge_retained void *)c;
+}
+
+void karst_capture_update(void *handle, int maxHeight, int bitrate, int fps, int key) {
+    KarstCapture *c = (__bridge KarstCapture *)handle;
+    dispatch_async(c->_queue, ^{ [c update:maxHeight bitrate:bitrate fps:fps key:key != 0]; });
+}
+
+// After this returns, neither of the two functions given at the start is called again.
+void karst_capture_stop(void *handle) {
+    KarstCapture *c = (__bridge_transfer KarstCapture *)handle;
+    dispatch_sync(c->_queue, ^{ [c shutDown]; });
+}
+
+// ── What macOS has allowed ──────────────────────────────────────────────────
+
+// Bit 1: the screen may be recorded. Bit 2: the mouse and keyboard may be used.
+int karst_access(void) {
+    return (CGPreflightScreenCaptureAccess() ? 1 : 0) | (CGPreflightPostEventAccess() ? 2 : 0);
+}
+
+// Makes macOS list Karst under Screen Recording and Accessibility, and ask the person there.
+void karst_ask_access(void) {
+    if (!CGPreflightScreenCaptureAccess()) CGRequestScreenCaptureAccess();
+    if (!CGPreflightPostEventAccess()) {
+        CGRequestPostEventAccess();
+        AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef) @{ (__bridge id)kAXTrustedCheckOptionPrompt: @YES });
+    }
+}
+
+int karst_displays(void) {
+    uint32_t count = 0;
+    CGGetOnlineDisplayList(0, NULL, &count);
+    return (int)count;
+}
+
+// Wakes a sleeping screen and keeps the Mac awake for a while, as a key press would.
+void karst_awake(void) {
+    static IOPMAssertionID assertion = 0;
+    IOPMAssertionDeclareUserActivity(CFSTR("Karst session"), kIOPMUserActiveLocal, &assertion);
+}
+
+// A Mac that a network packet woke is only half awake and falls asleep again within seconds.
+// This holds it for a while, without lighting the screen: time for the phone to say hello.
+void karst_stay_up(int seconds) {
+    static IOPMAssertionID held = 0;
+    if (held) IOPMAssertionRelease(held);
+    held = 0;
+    IOPMAssertionCreateWithDescription(kIOPMAssertionTypePreventSystemSleep, CFSTR("Karst is waiting for a phone"), NULL, NULL, NULL,
+                                       (CFTimeInterval)seconds, kIOPMAssertionTimeoutActionRelease, &held);
+}
+
+// While a phone is connected the Mac must not fall asleep under it.
+void karst_in_session(int on) {
+    static IOPMAssertionID held = 0;
+    if (on && !held) {
+        IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep, kIOPMAssertionLevelOn, CFSTR("A phone is connected to Karst"), &held);
+    } else if (!on && held) {
+        IOPMAssertionRelease(held);
+        held = 0;
+    }
+}
+
+// ── The menu bar ────────────────────────────────────────────────────────────
+
+typedef int (*karst_pair_fn)(char *out, int size);
+
+// The Karst mark in one colour, for the menu bar: the rock, with the two screens and the line
+// between them in front of it. macOS colours it to suit a light or a dark menu bar.
+static NSImage *karst_mark(void) {
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:YES drawingHandler:^BOOL(NSRect r) {
+        CGContextRef g = NSGraphicsContext.currentContext.CGContext;
+        CGContextScaleCTM(g, 0.18, 0.18);
+        CGContextTranslateCTM(g, 0, -1);
+        CGMutablePathRef rock = CGPathCreateMutable();
+        CGPathMoveToPoint(rock, NULL, 10, 82);
+        CGPathAddLineToPoint(rock, NULL, 34, 30);
+        CGPathAddLineToPoint(rock, NULL, 45, 43);
+        CGPathAddLineToPoint(rock, NULL, 59, 16);
+        CGPathAddLineToPoint(rock, NULL, 90, 82);
+        CGPathCloseSubpath(rock);
+        CGContextSetRGBFillColor(g, 0, 0, 0, 1);
+        CGContextAddPath(g, rock);
+        CGContextFillPath(g);
+        CGPathRelease(rock);
+        void (^front)(CGFloat) = ^(CGFloat grow) {
+            CGContextFillRect(g, CGRectInset(CGRectMake(26, 58, 48, 10), 0, -grow));
+            CGPathRef left = CGPathCreateWithRoundedRect(CGRectInset(CGRectMake(8, 52, 28, 22), -grow, -grow), 3, 3, NULL);
+            CGPathRef right = CGPathCreateWithRoundedRect(CGRectInset(CGRectMake(64, 52, 28, 22), -grow, -grow), 3, 3, NULL);
+            CGContextAddPath(g, left);
+            CGContextAddPath(g, right);
+            CGContextFillPath(g);
+            CGPathRelease(left);
+            CGPathRelease(right);
+        };
+        // A gap around the screens sets them off from the rock.
+        CGContextSetBlendMode(g, kCGBlendModeDestinationOut);
+        front(5);
+        CGContextSetBlendMode(g, kCGBlendModeNormal);
+        front(0);
+        return YES;
+    }];
+    image.template = YES;
+    return image;
+}
+
+@interface KarstTray : NSObject
+@end
+
+@implementation KarstTray {
+    NSStatusItem *_item;
+    NSMenuItem *_status;
+    NSWindow *_window;
+    NSString *_code;
+    NSString *_log;
+    karst_pair_fn _pair;
+    karst_pair_fn _check;
+}
+
+- (instancetype)initWithVersion:(NSString *)version log:(NSString *)log pair:(karst_pair_fn)pair check:(karst_pair_fn)check {
+    self = [super init];
+    _log = log;
+    _pair = pair;
+    _check = check;
+    _item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    _item.button.image = karst_mark();
+    _item.button.toolTip = @"Karst";
+    NSMenu *menu = [NSMenu new];
+    menu.autoenablesItems = NO;
+    _status = [menu addItemWithTitle:@"Karst is starting…" action:nil keyEquivalent:@""];
+    _status.enabled = NO;
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"Pair a new phone…" action:@selector(pair:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Check for updates" action:@selector(checkForUpdates:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Show the log" action:@selector(showLog:) keyEquivalent:@""].target = self;
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:[@"Karst v" stringByAppendingString:version] action:nil keyEquivalent:@""].enabled = NO;
+    _item.menu = menu;
+    return self;
+}
+
+- (void)status:(NSString *)text {
+    _status.title = text;
+}
+
+- (void)showLog:(id)sender {
+    [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:_log]];
+}
+
+// The answer may take a few seconds, so it is fetched beside the menu and shown when it is in.
+- (void)checkForUpdates:(id)sender {
+    karst_pair_fn check = _check;
+    if (!check) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char buf[512];
+        NSString *text = check(buf, sizeof buf) > 0 ? [NSString stringWithUTF8String:buf] : @"Karst couldn't check for updates right now. Please try again later.";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSAlert *alert = [NSAlert new];
+            alert.messageText = text;
+            [NSApp activateIgnoringOtherApps:YES];
+            [alert runModal];
+        });
+    });
+}
+
+- (void)copyCode:(id)sender {
+    [NSPasteboard.generalPasteboard clearContents];
+    [NSPasteboard.generalPasteboard setString:_code forType:NSPasteboardTypeString];
+    ((NSButton *)sender).title = @"The code is copied";
+}
+
+- (void)pair:(id)sender {
+    char buf[512];
+    if (!_pair || _pair(buf, sizeof buf) <= 0) {
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"Karst couldn't make a pairing code.";
+        alert.informativeText = @"Please try again in a moment.";
+        [NSApp activateIgnoringOtherApps:YES];
+        [alert runModal];
+        return;
+    }
+    _code = [NSString stringWithUTF8String:buf];
+    // The same picture the Windows tray shows: the code with "karst:" in front.
+    CIFilter *filter = [CIFilter filterWithName:@"CIQRCodeGenerator"];
+    [filter setValue:[[@"karst:" stringByAppendingString:_code] dataUsingEncoding:NSUTF8StringEncoding] forKey:@"inputMessage"];
+    [filter setValue:@"M" forKey:@"inputCorrectionLevel"];
+    CIImage *small = filter.outputImage;
+    CGFloat side = 260, scale = floor(side / small.extent.size.width);
+    NSCIImageRep *rep = [NSCIImageRep imageRepWithCIImage:[small imageByApplyingTransform:CGAffineTransformMakeScale(scale, scale)]];
+    NSImage *picture = [[NSImage alloc] initWithSize:rep.size];
+    [picture addRepresentation:rep];
+
+    NSImageView *view = [NSImageView imageViewWithImage:picture];
+    view.wantsLayer = YES;
+    view.layer.backgroundColor = NSColor.whiteColor.CGColor;
+    view.layer.cornerRadius = 10;
+    NSTextField *title = [NSTextField wrappingLabelWithString:@"Open Karst on your phone, tap “Add a computer” and scan this code. It works once, for 15 minutes."];
+    title.alignment = NSTextAlignmentCenter;
+    NSButton *copy = [NSButton buttonWithTitle:@"Copy the code" target:self action:@selector(copyCode:)];
+    NSStackView *stack = [NSStackView stackViewWithViews:@[title, view, copy]];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.spacing = 16;
+    stack.edgeInsets = NSEdgeInsetsMake(24, 28, 24, 28);
+    [view.widthAnchor constraintEqualToConstant:side + 24].active = YES;
+    [view.heightAnchor constraintEqualToConstant:side + 24].active = YES;
+    [title.widthAnchor constraintEqualToConstant:side + 24].active = YES;
+
+    if (!_window) {
+        _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 340, 440) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+        _window.title = @"Pair a new phone";
+        _window.releasedWhenClosed = NO;
+    }
+    _window.contentView = stack;
+    [_window setContentSize:stack.fittingSize];
+    [_window center];
+    [NSApp activateIgnoringOtherApps:YES];
+    [_window makeKeyAndOrderFront:nil];
+}
+@end
+
+static KarstTray *g_tray;
+
+// Shows in the menu what Karst is doing. May be called from any thread.
+void karst_tray_status(const char *text) {
+    NSString *s = [NSString stringWithUTF8String:text ?: ""];
+    if (!g_tray) return;
+    dispatch_async(dispatch_get_main_queue(), ^{ [g_tray status:s]; });
+}
+
+// The main thread has to serve macOS: for the menu bar, the keyboard layout and the like.
+void karst_run_main(const char *version, const char *log, karst_pair_fn pair, karst_pair_fn check, int tray) {
+    // At the sign-in screen there is no menu bar to sit in.
+    if (!tray) {
+        CFRunLoopRun();
+        for (;;) sleep(3600);
+    }
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        g_tray = [[KarstTray alloc] initWithVersion:[NSString stringWithUTF8String:version] log:[NSString stringWithUTF8String:log] pair:pair check:check];
+        [NSApp run];
+    }
+    for (;;) sleep(3600);
+}
+
+// ── Mouse and keyboard ──────────────────────────────────────────────────────
+
+static CGEventFlags g_flags = 0;       // the modifier keys the phone holds down
+static int g_buttons = 0;              // bit per mouse button that is down
+static CGPoint g_at;
+static int g_clicks[3];
+static CFAbsoluteTime g_clickTime[3];
+static CGPoint g_clickAt[3];
+static const CGEventFlags MODIFIERS = kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
+
+static void post(CGEventRef e, CGEventFlags flags) {
+    if (!e) return;
+    CGEventSetFlags(e, (CGEventGetFlags(e) & ~MODIFIERS) | flags);
+    CGEventPost(kCGHIDEventTap, e);
+    CFRelease(e);
+}
+
+void karst_cursor(int *x, int *y) {
+    CGEventRef e = CGEventCreate(NULL);
+    CGPoint p = CGEventGetLocation(e);
+    CFRelease(e);
+    *x = (int)p.x;
+    *y = (int)p.y;
+}
+
+void karst_mouse_move(int x, int y) {
+    g_at = CGPointMake(x, y);
+    CGEventType type = kCGEventMouseMoved;
+    CGMouseButton button = kCGMouseButtonLeft;
+    if (g_buttons & 1) type = kCGEventLeftMouseDragged;
+    else if (g_buttons & 2) { type = kCGEventRightMouseDragged; button = kCGMouseButtonRight; }
+    else if (g_buttons & 4) { type = kCGEventOtherMouseDragged; button = kCGMouseButtonCenter; }
+    post(CGEventCreateMouseEvent(NULL, type, g_at, button), g_flags);
+}
+
+// button: 0 left, 1 right, 2 middle.
+void karst_mouse_button(int button, int down) {
+    if (button < 0 || button > 2) return;
+    static const CGEventType downs[3] = { kCGEventLeftMouseDown, kCGEventRightMouseDown, kCGEventOtherMouseDown };
+    static const CGEventType ups[3] = { kCGEventLeftMouseUp, kCGEventRightMouseUp, kCGEventOtherMouseUp };
+    static const CGMouseButton buttons[3] = { kCGMouseButtonLeft, kCGMouseButtonRight, kCGMouseButtonCenter };
+    if (down) {
+        // macOS wants to be told that a click is the second or third in a row.
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        BOOL again = now - g_clickTime[button] < 0.45 && fabs(g_at.x - g_clickAt[button].x) < 6 && fabs(g_at.y - g_clickAt[button].y) < 6;
+        g_clicks[button] = again ? g_clicks[button] + 1 : 1;
+        g_clickTime[button] = now;
+        g_clickAt[button] = g_at;
+        g_buttons |= 1 << button;
+    } else {
+        g_buttons &= ~(1 << button);
+    }
+    CGEventRef e = CGEventCreateMouseEvent(NULL, down ? downs[button] : ups[button], g_at, buttons[button]);
+    if (e) CGEventSetIntegerValueField(e, kCGMouseEventClickState, MAX(g_clicks[button], 1));
+    post(e, g_flags);
+}
+
+void karst_wheel(int dy, int dx) {
+    post(CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, dy, dx), g_flags);
+}
+
+static CGEventFlags flag_of(int keycode) {
+    switch (keycode) {
+        case kVK_Shift: case kVK_RightShift: return kCGEventFlagMaskShift;
+        case kVK_Control: case kVK_RightControl: return kCGEventFlagMaskControl;
+        case kVK_Option: case kVK_RightOption: return kCGEventFlagMaskAlternate;
+        case kVK_Command: case kVK_RightCommand: return kCGEventFlagMaskCommand;
+        default: return 0;
+    }
+}
+
+void karst_key(int keycode, int down) {
+    CGEventFlags flag = flag_of(keycode);
+    if (flag) g_flags = down ? (g_flags | flag) : (g_flags & ~flag);
+    post(CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keycode, down != 0), g_flags);
+}
+
+// Which modifier keys the phone holds down: 1 shift, 2 control, 4 option, 8 command.
+int karst_held(void) {
+    return ((g_flags & kCGEventFlagMaskShift) ? 1 : 0) | ((g_flags & kCGEventFlagMaskControl) ? 2 : 0) | ((g_flags & kCGEventFlagMaskAlternate) ? 4 : 0) | ((g_flags & kCGEventFlagMaskCommand) ? 8 : 0);
+}
+
+// Text is typed with the real keys of the Mac's keyboard layout where it has them: a password
+// field may take nothing else. For every character: the key, and whether shift or option.
+static NSMutableDictionary<NSNumber *, NSNumber *> *g_layout;
+static CFAbsoluteTime g_layoutRead;
+
+static void read_layout(void) {
+    NSMutableDictionary *map = [NSMutableDictionary new];
+    TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
+    CFDataRef data = source ? TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) : NULL;
+    if (data) {
+        const UCKeyboardLayout *layout = (const UCKeyboardLayout *)CFDataGetBytePtr(data);
+        static const UInt32 states[4] = { 0, shiftKey >> 8, optionKey >> 8, (shiftKey | optionKey) >> 8 };
+        // The plainest way to a character wins: no modifier before shift before option.
+        for (int s = 3; s >= 0; s--) {
+            for (int code = 127; code >= 0; code--) {
+                if (code == kVK_Return || code == kVK_Tab || code == kVK_Delete || code == kVK_Escape || code >= kVK_F5) continue;
+                UInt32 dead = 0;
+                UniChar chars[4];
+                UniCharCount len = 0;
+                if (UCKeyTranslate(layout, (UInt16)code, kUCKeyActionDown, states[s], LMGetKbdType(), kUCKeyTranslateNoDeadKeysMask, &dead, 4, &len, chars) == noErr && len == 1 && chars[0] >= 32 && chars[0] != 127) {
+                    map[@(chars[0])] = @(code | (s << 8));
+                }
+            }
+        }
+    }
+    if (source) CFRelease(source);
+    g_layout = map;
+    g_layoutRead = CFAbsoluteTimeGetCurrent();
+}
+
+void karst_text(const uint16_t *units, int count) {
+    if (!g_layout || CFAbsoluteTimeGetCurrent() - g_layoutRead > 20) {
+        if ([NSThread isMainThread]) read_layout();
+        else dispatch_sync(dispatch_get_main_queue(), ^{ read_layout(); });
+    }
+    for (int i = 0; i < count; i++) {
+        NSNumber *found = g_layout[@(units[i])];
+        BOOL pair = units[i] >= 0xD800 && units[i] < 0xDC00 && i + 1 < count;
+        if (found && !pair) {
+            int v = found.intValue, code = v & 0xFF, state = v >> 8;
+            CGEventFlags flags = ((state & 1) ? kCGEventFlagMaskShift : 0) | ((state & 2) ? kCGEventFlagMaskAlternate : 0);
+            post(CGEventCreateKeyboardEvent(NULL, (CGKeyCode)code, true), flags);
+            post(CGEventCreateKeyboardEvent(NULL, (CGKeyCode)code, false), flags);
+        } else {
+            // No key makes this character: it is handed over as it is.
+            int n = pair ? 2 : 1;
+            for (int down = 1; down >= 0; down--) {
+                CGEventRef e = CGEventCreateKeyboardEvent(NULL, 0, down != 0);
+                if (e) CGEventKeyboardSetUnicodeString(e, n, units + i);
+                post(e, 0);
+            }
+            if (pair) i++;
+        }
+        // Programs lose characters that arrive faster than any hand could type them.
+        usleep(2500);
+    }
+}
+
+// ── Clipboard ───────────────────────────────────────────────────────────────
+
+long karst_clip_count(void) {
+    return (long)[NSPasteboard generalPasteboard].changeCount;
+}
+
+// The text on the clipboard, to be given back to karst_free; NULL when there is none.
+char *karst_clip_get(void) {
+    @autoreleasepool {
+        NSString *s = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+        return s ? strdup(s.UTF8String) : NULL;
+    }
+}
+
+void karst_clip_set(const char *text) {
+    @autoreleasepool {
+        NSString *s = [NSString stringWithUTF8String:text];
+        if (!s) return;
+        NSPasteboard *board = [NSPasteboard generalPasteboard];
+        [board clearContents];
+        [board setString:s forType:NSPasteboardTypeString];
+    }
+}
+
+void karst_free(void *p) {
+    free(p);
+}

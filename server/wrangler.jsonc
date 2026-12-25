@@ -1,0 +1,9 @@
+{
+  "name": "karst-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "vars": { "RELEASE_PUB": "BLkDSNzjW3zQonNp8zcjHuuJXrfJSvOsr0lUWWaMz_oBMYsKTZ4KHSLdi1E5zL72VhyTgbQuCqLlXWuH4xwspQE" },
+  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
+}

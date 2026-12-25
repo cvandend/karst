@@ -1,0 +1,11 @@
+target/
+data/
+node_modules/
+.wrangler/
+build/
+.gradle/
+local.properties
+*.apk
+third_party/
+*.log
+ft-test/
