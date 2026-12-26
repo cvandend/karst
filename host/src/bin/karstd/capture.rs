@@ -384,6 +384,12 @@ impl Encoder {
             }
             set(codec, &CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(bitrate));
             set(codec, &CODECAPI_AVEncCommonMaxBitRate, VARIANT::from(bitrate + bitrate / 2));
+            // No single picture may take more than about a third of a second to send. After a
+            // click the first picture is then coarse but there at once, and it sharpens after.
+            let short = set(codec, &CODECAPI_AVEncCommonBufferSize, VARIANT::from(bitrate / 8 / 3));
+            if std::env::var("KARST_TRACE").is_ok() {
+                eprintln!("encoder: picture size limit {short}");
+            }
             set(codec, &CODECAPI_AVLowLatencyMode, VARIANT::from(true));
             set(codec, &CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32));
             // Key frames are large. They are made when the phone asks for one, not by the clock.
@@ -444,6 +450,12 @@ impl Encoder {
         if let Some(codec) = &self.codec {
             set(codec, &CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(bitrate));
             set(codec, &CODECAPI_AVEncCommonMaxBitRate, VARIANT::from(bitrate + bitrate / 2));
+            // No single picture may take more than about a third of a second to send. After a
+            // click the first picture is then coarse but there at once, and it sharpens after.
+            let short = set(codec, &CODECAPI_AVEncCommonBufferSize, VARIANT::from(bitrate / 8 / 3));
+            if std::env::var("KARST_TRACE").is_ok() {
+                eprintln!("encoder: picture size limit {short}");
+            }
         }
         self.bitrate = bitrate;
     }
@@ -618,6 +630,11 @@ unsafe fn run(control: &Control, out: &UnboundedSender<Event>) -> Result<()> {
         // each time sharper, until there is nothing left to improve.
         let mut refine_until = Instant::now();
         let mut small = 0u32;
+        // What has been made but, at the pace the connection allows, is still on its way out,
+        // in bits. Pictures are let out one after the other, so whatever waits here stands in
+        // the way of the next one: the picture of a click that was just made.
+        let mut waiting = 0f64;
+        let mut counted = Instant::now();
         loop {
             if control.stop.load(Ordering::Relaxed) {
                 return Ok(());
@@ -654,10 +671,13 @@ unsafe fn run(control: &Control, out: &UnboundedSender<Event>) -> Result<()> {
                 running = true;
                 failures = 0;
                 small = if data.len() < little { small + 1 } else { 0 };
+                waiting += data.len() as f64 * 8.0;
                 let _ = out.send(Event::Frame { data, key, time: (time * 9 / 1000) as u32 });
             })?;
 
             let now = Instant::now();
+            waiting = (waiting - now.duration_since(counted).as_secs_f64() * bitrate as f64).max(0.0);
+            counted = now;
             if encoder.wanted == 0 {
                 // An encoder that takes nothing for seconds has stopped working.
                 if starved.elapsed() > Duration::from_secs(5) {
@@ -679,9 +699,18 @@ unsafe fn run(control: &Control, out: &UnboundedSender<Event>) -> Result<()> {
             let key = control.key.load(Ordering::Relaxed);
             // A still screen is sent again now and then: each time it gets sharper, and the
             // phone sees that the connection is alive.
-            let refining = now < refine_until && small < 5;
+            // Sharpening only uses what is free: it never makes a new picture wait.
+            // Right after a large picture the encoder holds back for a moment and makes small ones
+            // whatever is left to improve, so only a full second of them counts as done.
+            let done = small >= control.fps.load(Ordering::Relaxed).clamp(1, 60);
+            let refining = now < refine_until && !done && waiting < bitrate as f64 * 0.05;
             let again = refining || last_fed.elapsed() > Duration::from_millis(500);
             if !(fresh || key || again) {
+                continue;
+            }
+            // With too much on its way already, this picture is left out. The next one shows
+            // the screen as it is by then, which is what matters.
+            if !key && waiting > bitrate as f64 * 0.3 {
                 continue;
             }
             if key {

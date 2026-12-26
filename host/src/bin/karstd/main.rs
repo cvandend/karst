@@ -889,6 +889,7 @@ async fn run(
     let key_wanted: video::KeyWanted = Default::default();
     let mut key_listener: Option<tokio::task::JoinHandle<()>> = None;
     let mut last_info = video::Info::default();
+    let mut busiest = 0u32;
     let mut key_frames = 0u32;
     let (clip_tx, mut clip_rx) = mpsc::unbounded_channel::<String>();
     let mut share = false;
@@ -1027,9 +1028,18 @@ async fn run(
                                 video::carried(e.bitrate());
                             }
                         }
-                        if std::env::var("KARST_TRACE").is_ok_and(|t| t == "2" || ticks % 100 == 10) {
+                        // Every ten seconds the log says how the picture is doing, to look into a
+                        // slow session afterwards.
+                        busiest = busiest.max(info.kbps);
+                        let trace = std::env::var("KARST_TRACE").ok();
+                        let often = trace.as_deref() == Some("2");
+                        if often || ticks % 200 == 10 {
                             let loss = estimate.as_ref().map(|e| e.loss() * 100.0).unwrap_or(0.0);
-                            log!("video: {} x {}, {} kbit/s, {} fps, connection about {est} kbit/s, {loss:.1} % lost", info.width, info.height, info.kbps, info.fps);
+                            let largest = video::largest();
+                            if often || trace.is_some() || busiest > 20 {
+                                log!("video: {} x {}, up to {} kbit/s, {} fps, connection about {est} kbit/s, {loss:.1} % lost, largest picture {} kB", info.width, info.height, busiest, info.fps, largest / 1000);
+                            }
+                            busiest = 0;
                         }
                         if info != last_info {
                             let _ = channel.send_text(&json!({ "t": "st", "enc": info.encoder, "w": info.width, "h": info.height, "kbps": info.kbps, "fps": info.fps, "est": est, "q": quality.name() }).to_string()).await;

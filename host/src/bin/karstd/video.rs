@@ -99,6 +99,13 @@ pub fn keep_carried() {
     }
 }
 
+/// The largest picture sent since this was last asked, in bytes.
+static LARGEST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn largest() -> usize {
+    LARGEST.swap(0, Ordering::Relaxed)
+}
+
 /// Whether the built-in capture works on this computer: 0 not known yet, 1 yes, 2 no.
 static BUILT_IN: AtomicU8 = AtomicU8::new(0);
 
@@ -232,6 +239,7 @@ impl Stream {
                     capture::Event::Frame { data, key, time } => {
                         BUILT_IN.store(1, Ordering::Relaxed);
                         shared.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
+                        LARGEST.fetch_max(data.len(), Ordering::Relaxed);
                         shared.frames.fetch_add(1, Ordering::Relaxed);
                         if key {
                             shared.key_frames.fetch_add(1, Ordering::Relaxed);
