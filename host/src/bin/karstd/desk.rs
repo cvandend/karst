@@ -18,7 +18,12 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// The resolutions the main screen can be set to, largest first, and the one it has now.
+/// The screen the session shows, by the name Windows knows it under.
+fn shown() -> Option<Vec<u16>> {
+    crate::screens::chosen().map(|s| wide(&s.device))
+}
+
+/// The resolutions the shown screen can be set to, largest first, and the one it has now.
 pub fn resolutions() -> (Vec<(u32, u32)>, (u32, u32)) {
     crate::input::attach();
     let mut list: Vec<(u32, u32)> = Vec::new();
@@ -26,11 +31,13 @@ pub fn resolutions() -> (Vec<(u32, u32)>, (u32, u32)) {
     unsafe {
         let mut mode: DEVMODEW = zeroed();
         mode.dmSize = size_of::<DEVMODEW>() as u16;
-        if EnumDisplaySettingsW(null(), ENUM_CURRENT_SETTINGS, &mut mode) != 0 {
+        let device = shown();
+        let device = device.as_ref().map_or(null(), |d| d.as_ptr());
+        if EnumDisplaySettingsW(device, ENUM_CURRENT_SETTINGS, &mut mode) != 0 {
             now = (mode.dmPelsWidth, mode.dmPelsHeight);
         }
         let mut i = 0;
-        while EnumDisplaySettingsW(null(), i, &mut mode) != 0 {
+        while EnumDisplaySettingsW(device, i, &mut mode) != 0 {
             i += 1;
             let size = (mode.dmPelsWidth, mode.dmPelsHeight);
             // Smaller ones leave no room for Windows itself.
@@ -44,7 +51,7 @@ pub fn resolutions() -> (Vec<(u32, u32)>, (u32, u32)) {
     (list, now)
 }
 
-/// Sets the main screen to another resolution until `restore` is called. Not saved.
+/// Sets the shown screen to another resolution until `restore` is called. Not saved.
 pub fn set_resolution(width: u32, height: u32) -> bool {
     crate::input::attach();
     if !resolutions().0.contains(&(width, height)) {
@@ -56,7 +63,8 @@ pub fn set_resolution(width: u32, height: u32) -> bool {
         mode.dmPelsWidth = width;
         mode.dmPelsHeight = height;
         mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
-        let ok = ChangeDisplaySettingsExW(null(), &mode, null_mut(), CDS_FULLSCREEN, null()) == DISP_CHANGE_SUCCESSFUL;
+        let device = shown();
+        let ok = ChangeDisplaySettingsExW(device.as_ref().map_or(null(), |d| d.as_ptr()), &mode, null_mut(), CDS_FULLSCREEN, null()) == DISP_CHANGE_SUCCESSFUL;
         if ok {
             RESOLUTION_CHANGED.store(true, Ordering::Relaxed);
             karst::log!("screen: resolution set to {width} x {height} for this session");

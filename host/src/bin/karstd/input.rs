@@ -119,7 +119,15 @@ pub fn whole_screen() -> (i32, i32) {
 pub fn screen_size() -> (i32, i32) {
     match view() {
         Some((_, _, w, h)) => (w, h),
-        None => whole_screen(),
+        None => crate::screens::chosen().map_or_else(whole_screen, |s| (s.width, s.height)),
+    }
+}
+
+/// The screen the session shows, as a part of the desktop: left, top, width, height.
+pub fn shown_screen() -> (i32, i32, i32, i32) {
+    match crate::screens::chosen() {
+        Some(s) => (s.left, s.top, s.width, s.height),
+        None => { let (w, h) = whole_screen(); (0, 0, w, h) }
     }
 }
 
@@ -266,14 +274,17 @@ pub fn handle(msg: &Value) {
             if let Some(n) = msg.get("n").and_then(Value::as_u64) {
                 LAST_MOVE.store(n, Ordering::Relaxed);
             }
-            let (w, h) = whole_screen();
-            let (left, top, vw, vh) = view().unwrap_or((0, 0, w, h));
-            let x = (left + int("x").clamp(0, vw - 1)).clamp(0, w - 1);
-            let y = (top + int("y").clamp(0, vh - 1)).clamp(0, h - 1);
-            // Absolute positions run from 0 to 65535 across the primary screen.
-            let nx = (x as i64 * 65535 / (w.max(2) as i64 - 1)) as i32;
-            let ny = (y as i64 * 65535 / (h.max(2) as i64 - 1)) as i32;
-            send(&[mouse(nx, ny, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE)]);
+            // The phone counts from the corner of what it shows: a window, or one screen.
+            let (sl, st, sw, sh) = shown_screen();
+            let (left, top, vw, vh) = view().unwrap_or((sl, st, sw, sh));
+            let x = (left + int("x").clamp(0, vw - 1)).clamp(sl, sl + sw - 1);
+            let y = (top + int("y").clamp(0, vh - 1)).clamp(st, st + sh - 1);
+            // Absolute positions run from 0 to 65535 across the whole desktop, all screens
+            // (76 to 79: its left, top, width and height).
+            let (dl, dt, dw, dh) = unsafe { (GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79)) };
+            let nx = ((x - dl) as i64 * 65535 / (dw.max(2) as i64 - 1)) as i32;
+            let ny = ((y - dt) as i64 * 65535 / (dh.max(2) as i64 - 1)) as i32;
+            send(&[mouse(nx, ny, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)]);
         }
         "btn" => {
             let flags = match (msg.get("b").and_then(Value::as_str).unwrap_or("l"), down) {

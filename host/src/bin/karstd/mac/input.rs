@@ -75,6 +75,12 @@ pub fn screen_size() -> (i32, i32) {
     }
 }
 
+/// The screen the session shows, as a part of the desktop: left, top, width, height.
+pub fn shown_screen() -> (i32, i32, i32, i32) {
+    let (w, h) = whole_screen();
+    (0, 0, w, h)
+}
+
 pub fn has_display() -> bool {
     unsafe { karst_displays() > 0 }
 }

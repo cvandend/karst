@@ -20,6 +20,8 @@ mod guard;
 #[cfg_attr(target_os = "macos", path = "mac/input.rs")]
 mod input;
 mod line;
+#[cfg_attr(target_os = "macos", path = "mac/screens.rs")]
+mod screens;
 #[cfg_attr(target_os = "macos", path = "mac/service.rs")]
 mod service;
 #[cfg_attr(target_os = "macos", path = "mac/support.rs")]
@@ -227,6 +229,8 @@ async fn serve() -> Result<()> {
     }
     let id = identity(&state)?;
     log!("{APP}d {} on {}, {} paired device(s)", env!("CARGO_PKG_VERSION"), state.name, state.devices.len());
+    // Left on by an earlier run or by hand: outside a session the virtual screen is off.
+    screens::tidy_later(60);
     let ctx = Arc::new(Ctx {
         id,
         server: state.server.clone(),
@@ -913,6 +917,8 @@ async fn run(
     let mut on_due = 0u32;
     let mut cursor = tokio::time::interval(Duration::from_millis(50));
     let mut last_cursor = ((-1, -1), 0u8);
+    screens::session(true);
+    let mut last_screens = (String::new(), screens::shown());
     let mut display = input::has_display();
     let mut last_size = ((0, 0), display, (true, true));
     let mut ticks = 0u32;
@@ -1011,6 +1017,13 @@ async fn run(
                     // The phone hears of the new size the same way it hears of any other.
                     desk::set_resolution(w as u32, h as u32);
                 }
+                if let Some(id) = v["screen"].as_u64() {
+                    if screens::choose(id as u32) {
+                        log!("screen: now showing screen {id}");
+                        last_screens = (String::new(), id as u32);
+                        if let Some(v) = video.as_mut() { v.restart(); }
+                    }
+                }
             }
             _ = cursor.tick() => {
                 if !connected && tokio::time::Instant::now() > deadline { break Err(anyhow!("no connection could be made")); }
@@ -1088,7 +1101,18 @@ async fn run(
                         }
                     }
                 }
-                if ticks % 20 == 0 { display = input::has_display(); }
+                if ticks % 20 == 0 {
+                    screens::keep();
+                    display = input::has_display();
+                    // A monitor that is switched on or off changes the choice the phone has,
+                    // and may take away the screen it was showing.
+                    let now = (serde_json::Value::from(screens::json()).to_string(), screens::shown());
+                    if now != last_screens {
+                        if now.1 != last_screens.1 { if let Some(v) = video.as_mut() { v.restart(); } }
+                        last_screens = now;
+                        last_size.0 = (0, 0);
+                    }
+                }
                 if ticks % 100 == 1 { input::stay_awake(); }
                 let size = (input::screen_size(), display, input::access());
                 if size != last_size {
@@ -1099,12 +1123,12 @@ async fn run(
                     let mut can = if support::ON.load(Ordering::Relaxed) { vec!["clip", "files"] } else { vec!["block", "dark", "clip", "files"] };
                     if video::built_in() && win::AVAILABLE { can.push("win"); }
                     if guard::can_sas() { can.push("cad"); }
-                    let _ = channel.send_text(&json!({ "t": "scr", "w": size.0.0, "h": size.0.1, "display": display, "modes": modes, "can": can, "os": std::env::var("KARST_TEST_OS").unwrap_or_else(|_| std::env::consts::OS.to_string()), "mac": own_macs(), "net": network_id(), "relay": ctx.server, "noscreen": !size.2.0, "nokeys": !size.2.1 }).to_string()).await;
+                    let _ = channel.send_text(&json!({ "t": "scr", "w": size.0.0, "h": size.0.1, "display": display, "modes": modes, "screens": screens::json(), "screen": screens::shown(), "can": can, "os": std::env::var("KARST_TEST_OS").unwrap_or_else(|_| std::env::consts::OS.to_string()), "mac": own_macs(), "net": network_id(), "relay": ctx.server, "noscreen": !size.2.0, "nokeys": !size.2.1 }).to_string()).await;
                 }
                 // The phone draws the pointer itself; it needs to know where it is and its shape.
                 // The move number is read first: the position is then at least as new as it.
                 let seen = input::last_move();
-                let (left, top) = input::view().map(|v| (v.0, v.1)).unwrap_or((0, 0));
+                let (left, top) = input::view().map(|v| (v.0, v.1)).unwrap_or_else(|| { let s = input::shown_screen(); (s.0, s.1) });
                 let at = input::cursor_pos();
                 let pos = ((at.0 - left, at.1 - top), input::cursor_kind());
                 if pos != last_cursor {
@@ -1120,6 +1144,7 @@ async fn run(
     win::restore();
     input::set_view(None);
     desk::restore();
+    screens::session(false);
     guard::release();
     clip::unwatch();
     drop(video);

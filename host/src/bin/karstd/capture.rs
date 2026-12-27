@@ -16,7 +16,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 use windows::core::{Interface, GUID, VARIANT};
-use windows::Win32::Foundation::{HMODULE, TRUE};
+use windows::Win32::Foundation::{HANDLE, HMODULE, HWND, TRUE};
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC};
@@ -77,8 +78,79 @@ struct Screen {
     duplication: IDXGIOutputDuplication,
     width: u32,
     height: u32,
+    /// The name Windows knows this screen under, and where it is on the desktop.
+    name: String,
+    left: i32,
+    top: i32,
     /// Our own copy of the latest picture; Windows wants its texture back at once.
     last: Option<ID3D11Texture2D>,
+    /// A few rows of the picture, copied where the processor can read them: enough to tell
+    /// a black picture from a real one.
+    probe: Option<ID3D11Texture2D>,
+    /// Set while the monitor is off. Windows then hands out a black picture this way, so the
+    /// screen is read the way a screenshot is.
+    plain: Option<Plain>,
+    checked: Instant,
+}
+
+/// Reads the screen through GDI, which still has the picture when the monitor is off.
+struct Plain {
+    memory: HDC,
+    bitmap: HBITMAP,
+    bits: *mut u8,
+    before: Vec<u8>,
+    shot: Instant,
+}
+
+impl Plain {
+    unsafe fn new(width: u32, height: u32) -> Result<Plain> {
+        let screen = GetDC(HWND::default());
+        let memory = CreateCompatibleDC(screen);
+        ReleaseDC(HWND::default(), screen);
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: -(height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(memory, &info, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0)?;
+        SelectObject(memory, HGDIOBJ(bitmap.0));
+        Ok(Plain { memory, bitmap, bits: bits as *mut u8, before: Vec::new(), shot: Instant::now() - Duration::from_secs(1) })
+    }
+
+    /// Takes a picture of the part of the desktop at left, top; false when Windows refused.
+    unsafe fn shoot(&mut self, left: i32, top: i32, width: u32, height: u32) -> bool {
+        let screen = GetDC(HWND::default());
+        let ok = BitBlt(self.memory, 0, 0, width as i32, height as i32, screen, left, top, SRCCOPY).is_ok();
+        ReleaseDC(HWND::default(), screen);
+        self.shot = Instant::now();
+        ok
+    }
+
+    fn pixels(&self, width: u32, height: u32) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.bits, (width * height * 4) as usize) }
+    }
+}
+
+impl Drop for Plain {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteDC(self.memory);
+            let _ = DeleteObject(HGDIOBJ(self.bitmap.0));
+        }
+    }
+}
+
+/// True when nothing in these pixels has any colour.
+fn all_black(pixels: &[u8]) -> bool {
+    pixels.chunks_exact(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0)
 }
 
 enum Grab {
@@ -91,6 +163,7 @@ impl Screen {
     unsafe fn open() -> Result<Screen> {
         let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
         // The main screen is the one whose top left corner is the origin of the desktop.
+        let wanted = crate::screens::chosen().map(|s| s.device);
         let mut pick: Option<(IDXGIAdapter1, IDXGIOutput, bool)> = None;
         let mut a = 0;
         while let Ok(adapter) = factory.EnumAdapters1(a) {
@@ -102,7 +175,11 @@ impl Screen {
                 if !desc.AttachedToDesktop.as_bool() {
                     continue;
                 }
-                let main = desc.DesktopCoordinates.left == 0 && desc.DesktopCoordinates.top == 0;
+                let name = String::from_utf16_lossy(&desc.DeviceName[..desc.DeviceName.iter().position(|&c| c == 0).unwrap_or(desc.DeviceName.len())]);
+                let main = match &wanted {
+                    Some(wanted) => *wanted == name,
+                    None => desc.DesktopCoordinates.left == 0 && desc.DesktopCoordinates.top == 0,
+                };
                 if main || pick.is_none() {
                     pick = Some((adapter.clone(), output, main));
                 }
@@ -139,17 +216,182 @@ impl Screen {
             duplication,
             width: (desc.DesktopCoordinates.right - desc.DesktopCoordinates.left) as u32,
             height: (desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top) as u32,
+            name: String::from_utf16_lossy(&desc.DeviceName[..desc.DeviceName.iter().position(|&c| c == 0).unwrap_or(desc.DeviceName.len())]),
+            left: desc.DesktopCoordinates.left,
+            top: desc.DesktopCoordinates.top,
             last: None,
+            probe: None,
+            plain: None,
+            checked: Instant::now() - Duration::from_secs(10),
         })
+    }
+
+    /// Whether the picture Windows hands out is black all over, by a few of its rows.
+    unsafe fn black(&mut self, picture: &ID3D11Texture2D) -> bool {
+        const ROWS: u32 = 16;
+        if self.probe.is_none() {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: self.width,
+                Height: ROWS,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut probe = None;
+            if self.device.CreateTexture2D(&desc, None, Some(&mut probe)).is_err() {
+                return false;
+            }
+            self.probe = probe;
+        }
+        let Some(probe) = self.probe.as_ref() else { return false };
+        for i in 0..ROWS {
+            let y = (i * 2 + 1) * self.height / (ROWS * 2);
+            let row = D3D11_BOX { left: 0, top: y, front: 0, right: self.width, bottom: y + 1, back: 1 };
+            self.context.CopySubresourceRegion(probe, 0, 0, i, 0, picture, 0, Some(&row));
+        }
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        if self.context.Map(probe, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).is_err() {
+            return false;
+        }
+        let mut black = true;
+        for i in 0..ROWS as usize {
+            let row = std::slice::from_raw_parts((mapped.pData as *const u8).add(i * mapped.RowPitch as usize), self.width as usize * 4);
+            if !all_black(row) {
+                black = false;
+                break;
+            }
+        }
+        self.context.Unmap(probe, 0);
+        black
+    }
+
+    /// The monitor is off when Windows hands out a black picture while the screen, read the
+    /// other way, is not black. Then that other way takes over.
+    unsafe fn turn_plain_if_off(&mut self) -> bool {
+        self.checked = Instant::now();
+        // No picture at all counts as black: with the monitor off there may never be one.
+        let dark = match self.last.clone() {
+            Some(last) => self.black(&last),
+            None => true,
+        };
+        if !dark {
+            return false;
+        }
+        let Ok(mut plain) = Plain::new(self.width, self.height) else { return false };
+        if !plain.shoot(self.left, self.top, self.width, self.height) || all_black(plain.pixels(self.width, self.height)) {
+            return false;
+        }
+        karst::log!("video: the monitor is off, so the screen is read the slow way");
+        // The picture just taken was only a test; the next call takes the first one to send.
+        plain.shot = Instant::now() - Duration::from_secs(1);
+        self.plain = Some(plain);
+        true
+    }
+
+    /// The texture the pictures are kept in, whichever way they are read.
+    unsafe fn make_last(&mut self, width: u32, height: u32) -> Result<()> {
+        self.width = width;
+        self.height = height;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut texture = None;
+        self.device.CreateTexture2D(&desc, None, Some(&mut texture))?;
+        self.last = texture;
+        Ok(())
+    }
+
+    /// The slow way: a screenshot through GDI, sent on when it differs from the last one.
+    unsafe fn grab_plain(&mut self, wait: u32) -> Grab {
+        // Now and then: is the monitor on again? Then Windows hands out real pictures again.
+        if self.checked.elapsed() > Duration::from_secs(3) {
+            self.checked = Instant::now();
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut resource: Option<IDXGIResource> = None;
+            match self.duplication.AcquireNextFrame(0, &mut info, &mut resource) {
+                Ok(()) => {
+                    let picture: Option<ID3D11Texture2D> = resource.as_ref().and_then(|r| r.cast().ok());
+                    let live = match &picture {
+                        Some(picture) => !self.black(picture),
+                        None => false,
+                    };
+                    if live {
+                        if let (Some(picture), Some(last)) = (&picture, &self.last) {
+                            self.context.CopyResource(last, picture);
+                        }
+                    }
+                    drop(resource);
+                    let _ = self.duplication.ReleaseFrame();
+                    if live {
+                        self.plain = None;
+                        karst::log!("video: the monitor is on again");
+                        return Grab::New;
+                    }
+                }
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
+                Err(_) => return Grab::Lost,
+            }
+        }
+        let (left, top, width, height) = (self.left, self.top, self.width, self.height);
+        let Some(plain) = self.plain.as_mut() else { return Grab::Same };
+        if plain.shot.elapsed() < Duration::from_millis(30) {
+            std::thread::sleep(Duration::from_millis(wait as u64));
+            return Grab::Same;
+        }
+        if !plain.shoot(left, top, width, height) {
+            std::thread::sleep(Duration::from_millis(wait as u64));
+            return Grab::Same;
+        }
+        // GDI leaves the fourth byte of each pixel at zero; the picture is not see-through.
+        let pixels = std::slice::from_raw_parts_mut(plain.bits, (width * height * 4) as usize);
+        for px in pixels.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        if pixels == plain.before.as_slice() {
+            std::thread::sleep(Duration::from_millis(wait as u64));
+            return Grab::Same;
+        }
+        plain.before.clear();
+        plain.before.extend_from_slice(pixels);
+        let sent = plain.bits as *const std::ffi::c_void;
+        if self.last.is_none() && self.make_last(width, height).is_err() {
+            return Grab::Lost;
+        }
+        if let Some(last) = self.last.as_ref() {
+            self.context.UpdateSubresource(last, 0, None, sent, width * 4, 0);
+        }
+        Grab::New
     }
 
     /// Waits up to `wait` for a new picture of the screen.
     unsafe fn grab(&mut self, wait: u32) -> Grab {
+        if self.plain.is_some() {
+            return self.grab_plain(wait);
+        }
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
         match self.duplication.AcquireNextFrame(wait, &mut info, &mut resource) {
             Ok(()) => {}
-            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Grab::Same,
+            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                if self.checked.elapsed() > Duration::from_secs(2) && self.turn_plain_if_off() {
+                    return self.grab_plain(0);
+                }
+                return Grab::Same;
+            }
             Err(_) => return Grab::Lost,
         }
         // A report about the pointer alone carries no new picture.
@@ -160,23 +402,7 @@ impl Screen {
                 if self.last.is_none() {
                     let mut desc = D3D11_TEXTURE2D_DESC::default();
                     frame.GetDesc(&mut desc);
-                    self.width = desc.Width;
-                    self.height = desc.Height;
-                    let desc = D3D11_TEXTURE2D_DESC {
-                        Width: desc.Width,
-                        Height: desc.Height,
-                        MipLevels: 1,
-                        ArraySize: 1,
-                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                        Usage: D3D11_USAGE_DEFAULT,
-                        BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
-                        CPUAccessFlags: 0,
-                        MiscFlags: 0,
-                    };
-                    let mut texture = None;
-                    self.device.CreateTexture2D(&desc, None, Some(&mut texture))?;
-                    self.last = texture;
+                    self.make_last(desc.Width, desc.Height)?;
                 }
                 self.context.CopyResource(self.last.as_ref().unwrap(), &frame);
                 Ok(())
@@ -187,6 +413,9 @@ impl Screen {
         }
         drop(resource);
         let _ = self.duplication.ReleaseFrame();
+        if matches!(result, Grab::New) && self.checked.elapsed() > Duration::from_secs(2) && self.turn_plain_if_off() {
+            return self.grab_plain(0);
+        }
         result
     }
 }
@@ -581,6 +810,8 @@ fn fit(width: u32, height: u32, max_height: u32) -> (u32, u32) {
 fn area_of(screen: &Screen) -> (u32, u32, u32, u32) {
     let whole = (0, 0, screen.width, screen.height);
     let Some((x, y, w, h)) = crate::input::view() else { return whole };
+    // A window's place is counted across the desktop, the picture's from this screen's corner.
+    let (x, y) = (x - screen.left, y - screen.top);
     let (x, y) = ((x.max(0) as u32).min(screen.width.saturating_sub(2)), (y.max(0) as u32).min(screen.height.saturating_sub(2)));
     let (w, h) = ((w.max(2) as u32).min(screen.width - x), (h.max(2) as u32).min(screen.height - y));
     (x, y, w, h)
@@ -638,6 +869,10 @@ unsafe fn run(control: &Control, out: &UnboundedSender<Event>) -> Result<()> {
         loop {
             if control.stop.load(Ordering::Relaxed) {
                 return Ok(());
+            }
+            // Another screen was chosen, or this one went away: the capture starts again there.
+            if crate::screens::chosen().is_some_and(|s| s.device != screen.name) {
+                break;
             }
             let part = area_of(&screen);
             if part != area {
