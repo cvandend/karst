@@ -10,6 +10,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.net.Uri
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
 import androidx.compose.runtime.LaunchedEffect
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -195,6 +198,11 @@ private fun Home(
         // The space at the bottom keeps the last computer clear of the button.
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 96.dp)) {
             Row(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                // The mark of the app icon. Its file has room around the mark for the launcher's
+                // shapes, so it is drawn larger than its box, which shows the mark alone.
+                Box(Modifier.padding(end = 10.dp).size(width = 36.dp, height = 30.dp), contentAlignment = Alignment.Center) {
+                    Image(painterResource(R.mipmap.ic_launcher_foreground), null, Modifier.requiredSize(72.dp))
+                }
                 Text("Karst", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 IconButton(onClick = onSettings) { Icon(KarstIcons.Settings, "Settings", tint = Color.White, modifier = Modifier.size(28.dp)) }
             }
@@ -328,6 +336,10 @@ private fun SessionScreen(host: Host, store: Store, locked: Boolean, onExit: () 
     var modes by remember { mutableStateOf(listOf<Pair<Int, Int>>()) }
     var sending by remember { mutableStateOf<JSONObject?>(null) }
     var choosingResolution by remember { mutableStateOf(false) }
+    // The computer's screens from left to right: its number for each, a name and a size.
+    var screens by remember { mutableStateOf(listOf<Triple<Int, String, String>>()) }
+    var shownScreen by remember { mutableIntStateOf(0) }
+    var choosingScreen by remember { mutableStateOf(false) }
     var pointer by remember { mutableStateOf(Offset.Zero) }
     var pointerKind by remember { mutableIntStateOf(3) }
     // What this computer offers, in its own words. An older Karst on the computer names nothing.
@@ -458,6 +470,16 @@ private fun SessionScreen(host: Host, store: Store, locked: Boolean, onExit: () 
                         screen = it.optInt("w") to it.optInt("h")
                         val list = it.optJSONArray("modes")
                         if (list != null) modes = (0 until list.length()).map { i -> list.getJSONArray(i).let { m -> m.getInt(0) to m.getInt(1) } }
+                        val all = it.optJSONArray("screens")
+                        // Monitors are numbered from left to right; a virtual screen has no number.
+                        var monitors = 0
+                        screens = if (all == null) emptyList() else (0 until all.length()).map { i ->
+                            val one = all.getJSONObject(i)
+                            val name = if (one.optBoolean("virt")) "Virtual screen" else "Screen ${++monitors}"
+                            val size = "${one.optInt("w")} x ${one.optInt("h")}"
+                            Triple(one.optInt("id"), name, if (one.optBoolean("main")) "$size, main screen" else size)
+                        }
+                        shownScreen = it.optInt("screen")
                     }
                     "st" -> sending = it
                     "wins" -> {
@@ -619,7 +641,7 @@ private fun SessionScreen(host: Host, store: Store, locked: Boolean, onExit: () 
                         view.touchMode = touch
                     }
                     BarButton(KarstIcons.Actions, "Actions") { actions = true }
-                    BarButton(KarstIcons.Settings, "Session settings") { choosingResolution = false; settings = true }
+                    BarButton(KarstIcons.Settings, "Session settings") { choosingResolution = false; choosingScreen = false; settings = true }
                     BarButton(KarstIcons.Whole, "Show the whole screen") { view.fit() }
                     BarButton(KarstIcons.Down, "Hide the toolbar") { bar = false }
                 }
@@ -676,7 +698,16 @@ private fun SessionScreen(host: Host, store: Store, locked: Boolean, onExit: () 
     if (settings && !locked) {
         ModalBottomSheet(onDismissRequest = { settings = false }) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
-                if (choosingResolution) {
+                if (choosingScreen) {
+                    Text("Screen", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+                    screens.forEach { (id, name, size) ->
+                        ChoiceRow(name, size, selected = shownScreen == id) {
+                            view.setting { put("screen", id) }
+                            shownScreen = id
+                            choosingScreen = false
+                        }
+                    }
+                } else if (choosingResolution) {
                     Text("Resolution", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
                     Text("It goes back to what it was when you disconnect.", fontSize = 14.sp, color = StoneLight, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
                     modes.forEach { (w, h) ->
@@ -696,6 +727,15 @@ private fun SessionScreen(host: Host, store: Store, locked: Boolean, onExit: () 
                         }
                     }
                     SectionLabel("Computer")
+                    if (screens.size > 1) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { choosingScreen = true }.padding(horizontal = 24.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Screen", fontSize = 17.sp, modifier = Modifier.weight(1f))
+                            Text(screens.firstOrNull { it.first == shownScreen }?.second ?: "", fontSize = 15.sp, color = StoneLight)
+                        }
+                    }
                     Row(
                         Modifier.fillMaxWidth().clickable(enabled = modes.size > 1) { choosingResolution = true }.padding(horizontal = 24.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
