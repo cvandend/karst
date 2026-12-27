@@ -118,9 +118,18 @@ class RemoteView(context: Context) : SurfaceView(context), SurfaceHolder.Callbac
         done.await()
     }
 
+    // The newest picture that is not drawn yet. The decoder hands over its next picture only when
+    // it has the previous one back, so a picture that a newer one overtakes goes back undrawn.
+    private val waiting = java.util.concurrent.atomic.AtomicReference<VideoFrame?>()
+    // Drawing waits for the screen each time. A moving finger asks for it far more often than
+    // the screen shows, so one request stands for all that came while it waited its turn.
+    private val asked = java.util.concurrent.atomic.AtomicBoolean()
+
     override fun onFrame(frame: VideoFrame) {
         frame.retain()
+        waiting.getAndSet(frame)?.release()
         render.post {
+            val frame = waiting.getAndSet(null) ?: return@post
             val (w, h) = frame.rotatedWidth to frame.rotatedHeight
             if (egl != null) {
                 // The frame is copied into a texture of our own and given back at once: the
@@ -137,17 +146,19 @@ class RemoteView(context: Context) : SurfaceView(context), SurfaceHolder.Callbac
             // own pixels, which the computer reports. Only without that report the picture's
             // size has to do.
             if (!screenKnown && (w != videoW || h != videoH)) post { if (!screenKnown) { videoW = w; videoH = h; fit() } }
+            asked.set(false)
             draw()
         }
     }
 
     fun release() {
         thread.quitSafely()
+        waiting.getAndSet(null)?.release()
     }
 
     private fun redraw() {
         onPointer(tx + px * scale, ty + py * scale, if (videoW == 0) 3 else kind)
-        render.post { draw() }
+        if (asked.compareAndSet(false, true)) render.post { if (asked.getAndSet(false)) draw() }
     }
 
     private fun draw() {

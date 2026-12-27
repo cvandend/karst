@@ -236,7 +236,9 @@ impl Stream {
                         }
                         *name = encoder;
                     }
-                    capture::Event::Frame { data, key, time } => {
+                    capture::Event::Frame { data, key, time, made, took } => {
+                        crate::delay::made(took);
+                        let data_bits = data.len() as u64 * 8;
                         BUILT_IN.store(1, Ordering::Relaxed);
                         shared.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
                         LARGEST.fetch_max(data.len(), Ordering::Relaxed);
@@ -248,18 +250,22 @@ impl Stream {
                         shared.time.store(time, Ordering::Relaxed);
                         let Ok(parts) = payloader.payload(1200, &Bytes::from(data)) else { continue };
                         let count = parts.len();
+                        let whole = data_bits;
                         for (i, payload) in parts.into_iter().enumerate() {
+                            let sequence = shared.sequence.fetch_add(1, Ordering::Relaxed);
+                            crate::delay::queued(sequence, made, i + 1 == count, (payload.len() as u64 + 12) * 8);
                             let header = Header {
                                 version: 2,
                                 marker: i + 1 == count,
                                 payload_type: PAYLOAD_TYPE,
-                                sequence_number: shared.sequence.fetch_add(1, Ordering::Relaxed),
+                                sequence_number: sequence,
                                 timestamp: time,
                                 ssrc,
                                 ..Default::default()
                             };
                             let _ = track.write_rtp(Packet { header, payload }).await;
                         }
+                        crate::delay::handed(whole);
                     }
                     capture::Event::Stopped(why) => {
                         *shared.stopped.lock().unwrap() = Some(why);

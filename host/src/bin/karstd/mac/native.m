@@ -13,7 +13,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <VideoToolbox/VideoToolbox.h>
 
-typedef void (*karst_frame_fn)(void *ctx, const uint8_t *data, size_t len, int key, uint32_t time, int width, int height);
+typedef void (*karst_frame_fn)(void *ctx, const uint8_t *data, size_t len, int key, uint32_t time, int width, int height, int tookMs);
 typedef void (*karst_stop_fn)(void *ctx, const char *why);
 
 // ── The screen ──────────────────────────────────────────────────────────────
@@ -39,6 +39,8 @@ typedef void (*karst_stop_fn)(void *ctx, const char *why);
     CMTime _first;
     BOOL _hasFirst;
     CFAbsoluteTime _lastFed;  // when the encoder last got a picture
+    BOOL _held;               // a new picture was held back because too much is waiting
+    size_t _lastSize;         // how large the last compressed picture was
     NSMutableData *_out;
 }
 
@@ -103,6 +105,24 @@ typedef void (*karst_stop_fn)(void *ctx, const char *why);
 
 static void karst_encoded(void *ref, void *frameRef, OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample);
 
+// What was made and has not left this Mac yet, in bits: counted by the Rust side from the
+// phone's own reports.
+extern double karst_in_flight(void);
+
+- (double)waiting {
+    return karst_in_flight();
+}
+
+// The encoder gives a picture that comes after a pause all the bits of that pause, and keeps
+// exactly to this limit. So no fifth of a second may hold more than a fifth of a second's
+// worth: one large picture cannot keep the pointer and the keys waiting behind it.
+- (void)limitRate {
+    if (!_session) return;
+    int bytes = MAX(_bitrate / 40, 12000);
+    NSArray *limits = @[ @(bytes), @(0.2) ];
+    VTSessionSetProperty(_session, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFArrayRef)limits);
+}
+
 - (BOOL)encoderFor:(int)w height:(int)h {
     if (_session && w == _encW && h == _encH) return YES;
     if (_session) {
@@ -128,6 +148,7 @@ static void karst_encoded(void *ref, void *frameRef, OSStatus status, VTEncodeIn
     VTSessionSetProperty(_session, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, (__bridge CFNumberRef)@(3600));
     VTSessionSetProperty(_session, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFNumberRef)@(_fps));
     VTSessionSetProperty(_session, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef)@(_bitrate));
+    [self limitRate];
     VTCompressionSessionPrepareToEncodeFrames(_session);
     _encW = w;
     _encH = h;
@@ -139,6 +160,12 @@ static void karst_encoded(void *ref, void *frameRef, OSStatus status, VTEncodeIn
     if (_ended) return;
     int w = (int)CVPixelBufferGetWidth(pixels), h = (int)CVPixelBufferGetHeight(pixels);
     if (![self encoderFor:w height:h]) return;
+    // With much still on its way a new picture would only arrive late: it waits its turn.
+    if (!_keyNext && [self waiting] > _bitrate * 0.3) {
+        _held = YES;
+        return;
+    }
+    _held = NO;
     _lastFed = CFAbsoluteTimeGetCurrent();
     if (!_hasFirst) {
         _first = time;
@@ -204,7 +231,11 @@ static void karst_encoded(void *ref, void *frameRef, OSStatus status, VTEncodeIn
     CMTime t = CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(sample), _first);
     double seconds = CMTimeGetSeconds(t);
     if (!(seconds >= 0)) seconds = 0;
-    _frame(_ctx, _out.bytes, _out.length, key, (uint32_t)(uint64_t)(seconds * 90000.0), _encW, _encH);
+    _lastSize = _out.length;
+    // The picture's own time is that of the Mac's clock when the screen was read.
+    double took = CMTimeGetSeconds(CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), CMSampleBufferGetPresentationTimeStamp(sample)));
+    int tookMs = took > 0 && took < 600 ? (int)(took * 1000.0) : 0;
+    _frame(_ctx, _out.bytes, _out.length, key, (uint32_t)(uint64_t)(seconds * 90000.0), _encW, _encH, tookMs);
 }
 
 static void karst_encoded(void *ref, void *frameRef, OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample) {
@@ -228,6 +259,7 @@ static void karst_encoded(void *ref, void *frameRef, OSStatus status, VTEncodeIn
     if (bitrate != _bitrate) {
         _bitrate = bitrate;
         if (_session) VTSessionSetProperty(_session, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef)@(_bitrate));
+        [self limitRate];
     }
     int w = _wantW, h = _wantH;
     [self sizeFor:maxHeight];
@@ -245,14 +277,23 @@ static void karst_encoded(void *ref, void *frameRef, OSStatus status, VTEncodeIn
 }
 
 // A screen that stands still brings no new pictures, and the one the phone has stays as
-// rough as it was first sent. So it is sent again twice a second: each time it gets
-// sharper, and the phone sees that the connection is alive.
+// rough as it was first sent. So it is sent again: each time it gets
+// sharper, and the phone sees that the connection is alive. Sharpening waits until what was
+// made before has left, and a picture that was held back goes as soon as there is room.
 - (void)again {
     if (_ended) return;
-    if (_last && (int)CVPixelBufferGetWidth(_last) == _encW && CFAbsoluteTimeGetCurrent() - _lastFed > 0.5) {
-        [self encode:_last at:CMClockGetTime(CMClockGetHostTimeClock())];
+    if (_last && (int)CVPixelBufferGetWidth(_last) == _encW) {
+        double waiting = [self waiting];
+        // While the last picture was still large there is more to sharpen: it goes again at
+        // once. A sharp one only goes twice a second.
+        size_t small = (size_t)MIN(MAX(_bitrate / MAX(_fps, 1) / 32, 300), 1500);
+        double pause = _lastSize > small ? 1.0 / MAX(_fps, 1) : 0.5;
+        BOOL still = CFAbsoluteTimeGetCurrent() - _lastFed > pause && waiting < _bitrate * 0.1;
+        if (still || (_held && waiting <= _bitrate * 0.3)) {
+            [self encode:_last at:CMClockGetTime(CMClockGetHostTimeClock())];
+        }
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), _queue, ^{ [self again]; });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC), _queue, ^{ [self again]; });
 }
 
 - (void)shutDown {

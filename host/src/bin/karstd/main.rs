@@ -6,6 +6,7 @@
 mod capture;
 #[cfg_attr(target_os = "macos", path = "mac/clip.rs")]
 mod clip;
+mod delay;
 #[cfg_attr(target_os = "macos", path = "mac/desk.rs")]
 mod desk;
 mod feedback;
@@ -18,6 +19,7 @@ mod files_os;
 mod guard;
 #[cfg_attr(target_os = "macos", path = "mac/input.rs")]
 mod input;
+mod line;
 #[cfg_attr(target_os = "macos", path = "mac/service.rs")]
 mod service;
 #[cfg_attr(target_os = "macos", path = "mac/support.rs")]
@@ -158,7 +160,7 @@ fn capture_test(file: Option<&str>) -> Result<()> {
     loop {
         match rx.try_recv() {
             Ok(capture::Event::Started { encoder, width, height }) => println!("{:5} ms  {encoder}, {width} x {height}", begun.elapsed().as_millis()),
-            Ok(capture::Event::Frame { data, key, time }) => {
+            Ok(capture::Event::Frame { data, key, time, .. }) => {
                 if frames == 0 || key { println!("{:5} ms  picture {frames}: {} bytes, key {key}, time {time}", begun.elapsed().as_millis(), data.len()); }
                 frames += 1;
                 keys += key as u32;
@@ -757,6 +759,12 @@ async fn session(ctx: &Arc<Ctx>, cid: &str, device_pub: &[u8], nc: &str, mut rx:
     }
     let registry = register_default_interceptors(registry, &mut media_engine)?;
     let registry = registry.with(Slot::from(14_000), feedback::KeyRequests::default());
+    // For tests: a slow connection, right next to the wire.
+    let registry = match line::Line::wanted() {
+        Some(line) => registry.with(Slot::from(500), line),
+        None => registry,
+    };
+    delay::clear();
     let ice = ice_config(&servers);
     let relay = ice.iter().any(|s| s.urls.iter().any(|u| u.starts_with("turn:")));
     log!("ways through: direct{}", if relay { " and by relay" } else { " only" });
@@ -870,6 +878,12 @@ async fn run(
                         if let Ok(v) = serde_json::from_slice::<Value>(&msg.data) {
                             if v["t"] == "bye" {
                                 let _ = bye_tx.send(());
+                            } else if v["t"] == "ph" {
+                                // The phone's own share of the delay.
+                                delay::phone(v["held"].as_u64().unwrap_or(0) as u32, v["tap"].as_u64().unwrap_or(0) as u32, &v);
+                            } else if v["t"] == "ping" {
+                                // Sent straight back: the phone times the way there and back.
+                                let _ = channel.send_text(&json!({ "t": "pong", "n": v["n"] }).to_string()).await;
                             } else if matches!(v["t"].as_str(), Some("set" | "clip" | "wins" | "win")) {
                                 let _ = set_tx.send(v);
                             } else {
@@ -889,7 +903,9 @@ async fn run(
     let key_wanted: video::KeyWanted = Default::default();
     let mut key_listener: Option<tokio::task::JoinHandle<()>> = None;
     let mut last_info = video::Info::default();
+    let mut last_delays = delay::Delays::default();
     let mut busiest = 0u32;
+    let mut slowest = delay::Delays::default();
     let mut key_frames = 0u32;
     let (clip_tx, mut clip_rx) = mpsc::unbounded_channel::<String>();
     let mut share = false;
@@ -1031,6 +1047,8 @@ async fn run(
                         // Every ten seconds the log says how the picture is doing, to look into a
                         // slow session afterwards.
                         busiest = busiest.max(info.kbps);
+                        let delays = delay::take();
+                        slowest.worst(&delays);
                         let trace = std::env::var("KARST_TRACE").ok();
                         let often = trace.as_deref() == Some("2");
                         if often || ticks % 200 == 10 {
@@ -1038,12 +1056,16 @@ async fn run(
                             let largest = video::largest();
                             if often || trace.is_some() || busiest > 20 {
                                 log!("video: {} x {}, up to {} kbit/s, {} fps, connection about {est} kbit/s, {loss:.1} % lost, largest picture {} kB", info.width, info.height, busiest, info.fps, largest / 1000);
+                                log!("delay: at worst {} ms to make a picture, {} ms until it had left (a packet waited up to {} ms), {} ms to the phone and back, {} ms in the phone, {} ms for a tap to arrive", slowest.making, slowest.leaving, slowest.waiting, slowest.line, slowest.phone, slowest.tap);
+                                if let Some(parts) = delay::phone_parts() { log!("phone: at worst {parts}"); }
                             }
                             busiest = 0;
+                            slowest = delay::Delays::default();
                         }
-                        if info != last_info {
-                            let _ = channel.send_text(&json!({ "t": "st", "enc": info.encoder, "w": info.width, "h": info.height, "kbps": info.kbps, "fps": info.fps, "est": est, "q": quality.name() }).to_string()).await;
+                        if info != last_info || delays != last_delays {
+                            let _ = channel.send_text(&json!({ "t": "st", "enc": info.encoder, "w": info.width, "h": info.height, "kbps": info.kbps, "fps": info.fps, "est": est, "q": quality.name(), "behind": delays.behind(), "dm": delays.making, "dl": delays.leaving, "dw": delays.waiting, "dn": delays.line, "dp": delays.phone, "dt": delays.tap }).to_string()).await;
                             last_info = info;
+                            last_delays = delays;
                         }
                     }
                 }

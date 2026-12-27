@@ -53,7 +53,8 @@ pub enum Event {
     /// The encoder is running: its name, and the size of the picture it makes.
     Started { encoder: String, width: u32, height: u32 },
     /// One compressed picture. `time` counts in 1/90000 s from the start of the capture.
-    Frame { data: Vec<u8>, key: bool, time: u32 },
+    /// `made` is when it came out of the encoder, `took` the milliseconds from the screen to there.
+    Frame { data: Vec<u8>, key: bool, time: u32, made: std::time::Instant, took: u32 },
     /// The capture has ended; the text says why if it was not asked to.
     Stopped(String),
 }
@@ -633,8 +634,7 @@ unsafe fn run(control: &Control, out: &UnboundedSender<Event>) -> Result<()> {
         // What has been made but, at the pace the connection allows, is still on its way out,
         // in bits. Pictures are let out one after the other, so whatever waits here stands in
         // the way of the next one: the picture of a click that was just made.
-        let mut waiting = 0f64;
-        let mut counted = Instant::now();
+        let mut waiting;
         loop {
             if control.stop.load(Ordering::Relaxed) {
                 return Ok(());
@@ -671,13 +671,13 @@ unsafe fn run(control: &Control, out: &UnboundedSender<Event>) -> Result<()> {
                 running = true;
                 failures = 0;
                 small = if data.len() < little { small + 1 } else { 0 };
-                waiting += data.len() as f64 * 8.0;
-                let _ = out.send(Event::Frame { data, key, time: (time * 9 / 1000) as u32 });
+                crate::delay::produced(data.len() as u64 * 8);
+                let took = (begun.elapsed().as_nanos() as i64 / 100 - time).max(0) / 10_000;
+                let _ = out.send(Event::Frame { data, key, time: (time * 9 / 1000) as u32, made: Instant::now(), took: took as u32 });
             })?;
 
             let now = Instant::now();
-            waiting = (waiting - now.duration_since(counted).as_secs_f64() * bitrate as f64).max(0.0);
-            counted = now;
+            waiting = crate::delay::in_flight();
             if encoder.wanted == 0 {
                 // An encoder that takes nothing for seconds has stopped working.
                 if starved.elapsed() > Duration::from_secs(5) {
@@ -703,7 +703,7 @@ unsafe fn run(control: &Control, out: &UnboundedSender<Event>) -> Result<()> {
             // Right after a large picture the encoder holds back for a moment and makes small ones
             // whatever is left to improve, so only a full second of them counts as done.
             let done = small >= control.fps.load(Ordering::Relaxed).clamp(1, 60);
-            let refining = now < refine_until && !done && waiting < bitrate as f64 * 0.05;
+            let refining = now < refine_until && !done && waiting < bitrate as f64 * 0.1;
             let again = refining || last_fed.elapsed() > Duration::from_millis(500);
             if !(fresh || key || again) {
                 continue;

@@ -27,8 +27,22 @@ object Rtc {
     val egl: EglBase by lazy { EglBase.create() }
     private var factory: PeerConnectionFactory? = null
 
+    // For tests, another setting can be tried without a new build: adb shell setprop debug.karst.trials "..."
+    private fun trials(): String {
+        val asked = runCatching { Runtime.getRuntime().exec(arrayOf("getprop", "debug.karst.trials")).inputStream.bufferedReader().readText().trim() }.getOrDefault("")
+        return when (asked) {
+            "" -> "WebRTC-ForcePlayoutDelay/min_ms:0,max_ms:0/"
+            "none" -> ""
+            else -> asked
+        }
+    }
+
     fun factory(context: Context): PeerConnectionFactory = factory ?: run {
-        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context.applicationContext).createInitializationOptions())
+        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+            // A picture of a screen is shown the moment it arrives. The library would hold it
+            // back to play smoothly, as for a film, and that is felt as a delay on every tap.
+            .setFieldTrials(trials())
+            .createInitializationOptions())
         PeerConnectionFactory.builder()
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, false, false))
@@ -76,6 +90,47 @@ class Session(
     private var waking = false
     private var wakers = 0
     private val helpers = mutableListOf<Relay>()
+    // How long this phone holds a picture before it shows it, told to the computer once a
+    // second: it adds this to its own figures, so that a slow session can be explained.
+    private var before = emptyMap<String, Double>()
+    // An echo: how long a message takes to the computer, which is what a tap takes too.
+    private var pingSent = 0 to 0L
+    private var tap = 0
+    private val measure = object : Runnable {
+        override fun run() {
+            val conn = pc ?: return
+            conn.getStats { report ->
+                val m = report.statsMap.values.firstOrNull { it.type == "inbound-rtp" && it.members["kind"] == "video" }?.members ?: return@getStats
+                val number = { k: String -> (m[k] as? Number)?.toDouble() ?: 0.0 }
+                // Sums since the session began; the difference to a second ago is what counts.
+                val now = listOf("totalProcessingDelay", "jitterBufferDelay", "jitterBufferTargetDelay", "jitterBufferMinimumDelay", "jitterBufferEmittedCount", "totalDecodeTime", "totalAssemblyTime", "framesAssembledFromMultiplePackets", "framesDecoded", "framesDropped", "framesReceived").associateWith(number)
+                val decoder = m["decoderImplementation"] as? String ?: ""
+                main.post {
+                    val was = before
+                    before = now
+                    val grew = { k: String -> (now[k] ?: 0.0) - (was[k] ?: 0.0) }
+                    // Milliseconds for each picture: a sum of seconds over a number of pictures.
+                    val each = { sum: String, count: String -> if (grew(count) > 0) (grew(sum) / grew(count) * 1000).toInt().coerceIn(0, 600_000) else 0 }
+                    if (grew("framesDecoded") > 0 && was.isNotEmpty() && state == State.CONNECTED) {
+                        val held = if ((now["totalProcessingDelay"] ?: 0.0) > 0) each("totalProcessingDelay", "framesDecoded") else each("jitterBufferDelay", "jitterBufferEmittedCount") + each("totalDecodeTime", "framesDecoded")
+                        send(JSONObject().put("t", "ph").put("held", held).put("tap", tap)
+                            // In parts, for the computer's log.
+                            .put("buf", each("jitterBufferDelay", "jitterBufferEmittedCount"))
+                            .put("want", each("jitterBufferTargetDelay", "jitterBufferEmittedCount"))
+                            .put("least", each("jitterBufferMinimumDelay", "jitterBufferEmittedCount"))
+                            .put("dec", each("totalDecodeTime", "framesDecoded"))
+                            .put("asm", each("totalAssemblyTime", "framesAssembledFromMultiplePackets"))
+                            .put("n", grew("framesDecoded").toInt())
+                            .put("drop", grew("framesDropped").toInt())
+                            .put("by", decoder))
+                    }
+                }
+            }
+            pingSent = (pingSent.first + 1) to android.os.SystemClock.elapsedRealtime()
+            send(JSONObject().put("t", "ping").put("n", pingSent.first))
+            main.postDelayed(this, 1000)
+        }
+    }
     private val timeout = Runnable {
         if (state == State.CONNECTING) end(if (waking) "${host.name} didn't wake up." else "The computer didn't answer in time.")
     }
@@ -259,6 +314,7 @@ class Session(
         helpers.forEach { it.close() }
         helpers.clear()
         runCatching { track?.removeSink(sink) }
+        main.removeCallbacks(measure)
         val conn = pc
         pc = null
         channel = null
@@ -282,6 +338,7 @@ class Session(
                         relay?.close()
                         relay = null
                         onState(State.CONNECTED, null)
+                        main.postDelayed(measure, 1000)
                     } else {
                         main.removeCallbacks(lost)
                     }
@@ -325,6 +382,10 @@ class Session(
                     val msg = runCatching { JSONObject(String(bytes)) }.getOrNull() ?: return
                     main.post {
                         if (state == State.ENDED) return@post
+                        if (msg.optString("t") == "pong") {
+                            if (msg.optInt("n") == pingSent.first) tap = ((android.os.SystemClock.elapsedRealtime() - pingSent.second) / 2).toInt()
+                            return@post
+                        }
                         // Kept for the day this computer sleeps and has to be woken.
                         if (msg.optString("t") == "scr") Store(context).run { setNet(host.id, msg.optString("net")); msg.optString("relay").takeIf(::isRelay)?.let { setRelay(host.id, it) } }
                         msg.optJSONArray("mac")?.let { a -> Store(context).setMacs(host.id, (0 until a.length()).map { i -> a.optString(i) }.filter { m -> m.isNotEmpty() }) }

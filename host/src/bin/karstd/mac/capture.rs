@@ -36,7 +36,8 @@ pub enum Event {
     /// The encoder is running: its name, and the size of the picture it makes.
     Started { encoder: String, width: u32, height: u32 },
     /// One compressed picture. `time` counts in 1/90000 s from the start of the capture.
-    Frame { data: Vec<u8>, key: bool, time: u32 },
+    /// `made` is when it came out of the encoder, `took` the milliseconds from the screen to there.
+    Frame { data: Vec<u8>, key: bool, time: u32, made: std::time::Instant, took: u32 },
     /// The capture has ended; the text says why if it was not asked to.
     Stopped(String),
 }
@@ -44,7 +45,7 @@ pub enum Event {
 extern "C" {
     fn karst_capture_start(
         ctx: *mut c_void,
-        frame: extern "C" fn(*mut c_void, *const u8, usize, c_int, u32, c_int, c_int),
+        frame: extern "C" fn(*mut c_void, *const u8, usize, c_int, u32, c_int, c_int, c_int),
         stop: extern "C" fn(*mut c_void, *const c_char),
         max_height: c_int,
         bitrate: c_int,
@@ -60,14 +61,21 @@ struct Ctx {
     ended: AtomicBool,
 }
 
-extern "C" fn on_frame(ctx: *mut c_void, data: *const u8, len: usize, key: c_int, time: u32, width: c_int, height: c_int) {
+extern "C" fn on_frame(ctx: *mut c_void, data: *const u8, len: usize, key: c_int, time: u32, width: c_int, height: c_int, took: c_int) {
     let ctx = unsafe { &*(ctx as *const Ctx) };
     let (w, h) = (width as u32, height as u32);
     if ctx.size.0.swap(w, Ordering::Relaxed) != w || ctx.size.1.swap(h, Ordering::Relaxed) != h {
         let _ = ctx.out.send(Event::Started { encoder: "VideoToolbox H.264".into(), width: w, height: h });
     }
     let data = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
-    let _ = ctx.out.send(Event::Frame { data, key: key != 0, time });
+    crate::delay::produced(len as u64 * 8);
+    let _ = ctx.out.send(Event::Frame { data, key: key != 0, time, made: std::time::Instant::now(), took: took.max(0) as u32 });
+}
+
+/// For native.m: the bits that are on their way to the phone.
+#[no_mangle]
+extern "C" fn karst_in_flight() -> f64 {
+    crate::delay::in_flight()
 }
 
 extern "C" fn on_stop(ctx: *mut c_void, why: *const c_char) {

@@ -13,7 +13,7 @@ use rtc::shared::error::Error;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Where the session reads the estimate: bits per second, and the share of packets lost.
 #[derive(Default)]
@@ -36,10 +36,6 @@ impl Estimate {
         }
     }
 
-    fn in_burst(&self) -> bool {
-        self.born.is_some_and(|born| (born.elapsed().as_millis() as u64) < self.burst_until.load(Ordering::Relaxed))
-    }
-
     /// Says how much is being sent, so that a fall of the estimate can be told from a still screen.
     pub fn offer(&self, bits: f64) {
         self.offered.store(bits.to_bits(), Ordering::Relaxed);
@@ -54,69 +50,99 @@ impl Estimate {
     }
 }
 
-/// The estimator, steadied for a screen, with its result published each time it may have changed.
+/// What the connection carries, measured on the pictures themselves.
 ///
-/// The estimator was made for video that flows all the time. When it sees delay build up it
-/// falls back to a little under what is arriving at the phone. A screen that stands still
-/// sends next to nothing, so one such moment would drop the estimate to the floor, and the
-/// picture with it. A fall is therefore taken at once only when it says something about the
-/// connection: when packets are being lost, or when enough was being sent to load it and
-/// it was not a burst of karstd's own (a key frame) that caused the delay.
-/// Otherwise the last good estimate is kept and only slowly let go.
+/// The library's estimator was made for video that flows all the time: it only finds out what
+/// a connection carries while that much is being sent. A screen is still for seconds and then
+/// sends one picture, so with that estimator the estimate stayed low, the picture small and
+/// coarse, and little was sent to prove otherwise.
+///
+/// Here the packets of a picture leave together, as a train. However fast they leave, they
+/// reach the phone no faster than the connection carries them, and the phone reports when
+/// each one arrived. The bits of a train divided by the time its arrival took is what the
+/// connection carried just then. The estimate is a cautious share of the middle of the last
+/// few trains: it rises within a picture or two on a fast connection and falls with the next
+/// train on a slow one. Two things lower it besides: packets getting lost, and the way to
+/// the phone and back getting much longer than it was, which is a queue building somewhere.
+///
+/// The library's estimator still runs, for its count of lost packets.
 pub struct Published<E: BandwidthEstimator> {
     inner: E,
     estimate: Arc<Estimate>,
     held: f64,
-    /// How far the estimate may go: what the connection has been seen to carry in this session, and a little more.
-    proven: f64,
-    /// Where the estimate started: it may come back up to here without proof.
-    start: f64,
-    settled: Instant,
-    /// When packets arrived at the phone lately, and how large they were.
-    arrived: VecDeque<(Instant, usize)>,
+    /// The train being reported on: when each packet left, when it arrived, its bits.
+    train: Vec<(Instant, Duration, f64)>,
+    /// What the last trains showed, in bits per second.
+    shown: VecDeque<f64>,
+    /// The shortest and the latest time to the phone and back, in seconds.
+    least_way: f64,
+    long_way: u32,
+    lowered: Instant,
+    /// When the train last grew.
+    added: Instant,
+    asked: AtomicU64,
 }
 
-const WINDOW: f64 = 1.5;
+/// Packets that left within this of each other belong to one train.
+const TRAIN_GAP: Duration = Duration::from_millis(8);
+/// The share of the measured speed that is used: the rest is room for what else uses the
+/// connection, and for a measurement that came out too high.
+const SHARE: f64 = 0.6;
 
 impl<E: BandwidthEstimator> Published<E> {
     pub fn new(inner: E) -> (Self, Arc<Estimate>) {
         let estimate = Arc::new(Estimate { born: Some(Instant::now()), ..Default::default() });
         let held = inner.target_bitrate();
-        let this = Published { inner, estimate: estimate.clone(), held, proven: 0.0, start: held, settled: Instant::now(), arrived: VecDeque::new() };
+        let this = Published { inner, estimate: estimate.clone(), held, train: Vec::new(), shown: VecDeque::new(), least_way: f64::MAX, long_way: 0, lowered: Instant::now(), added: Instant::now(), asked: AtomicU64::new(0) };
         this.publish();
         (this, estimate)
     }
 
-    fn settle(&mut self, now: Instant) {
-        while self.arrived.front().is_some_and(|(at, _)| now.duration_since(*at).as_secs_f64() > WINDOW) {
-            self.arrived.pop_front();
+    /// A train is complete: what did it show?
+    fn close(&mut self) {
+        let train = std::mem::take(&mut self.train);
+        // A short train says little: a few packets arrive in one piece on any connection.
+        if train.len() < 6 {
+            return;
         }
-        let received = self.arrived.iter().map(|(_, size)| *size as f64 * 8.0).sum::<f64>() / WINDOW;
-        let target = self.inner.target_bitrate();
-        let loss = self.inner.stats().packet_loss.unwrap_or(0.0);
-        let passed = now.duration_since(self.settled).as_secs_f64();
-        self.settled = now;
-        // A screen sends in short bursts: a click, a window that opens. What arrived within
-        // half a second of such a burst shows what the connection can carry.
-        let lately = self.arrived.iter().filter(|(at, _)| now.duration_since(*at).as_secs_f64() <= 0.5).map(|(_, size)| *size as f64 * 8.0).sum::<f64>() / 0.5;
-        // Reports can come in bunches, so such a short look is taken as it is and not stretched.
-        self.proven = self.proven.max(received * 1.5).max(lately);
-        // What counts is how much was sent, not only how much arrived: on a connection that
-        // carries far less than the estimate, little arrives, and that is the very moment the
-        // estimate has to come down. Mobile networks hold such packets back for seconds
-        // instead of losing them.
-        let offered = f64::from_bits(self.estimate.offered.load(Ordering::Relaxed));
-        let loaded = received.max(offered) >= self.held * 0.4 && !self.estimate.in_burst();
-        if target >= self.held {
-            // The estimator also climbs while the screen stands still and nothing is tested.
-            // The estimate only follows it as far as the connection has shown it can go.
-            self.held = target.min(self.held.max(self.start).max(self.proven));
-        } else if loss > 0.03 || loaded {
-            self.held = target;
-        } else {
-            // About a twentieth a second: after half a minute of standing still, little is
-            // left of what the connection once showed.
-            self.held = (self.held * 0.95f64.powf(passed)).max(target);
+        let first = train.iter().map(|t| t.1).min().unwrap_or_default();
+        let last = train.iter().map(|t| t.1).max().unwrap_or_default();
+        let took = (last - first).as_secs_f64().max(0.001);
+        let left = (train[train.len() - 1].0 - train[0].0).as_secs_f64();
+        // The first packet only starts the clock.
+        let bits: f64 = train.iter().skip(1).map(|t| t.2).sum();
+        // No faster than the train left: beyond that it shows nothing.
+        let speed = bits / took.max(left);
+        if self.shown.len() >= 5 {
+            self.shown.pop_front();
+        }
+        self.shown.push_back(speed);
+        let mut sorted: Vec<f64> = self.shown.iter().copied().collect();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        // With an even number the lower of the two in the middle: the cautious one.
+        let middle = sorted[(sorted.len() - 1) / 2];
+        let wanted = (middle * SHARE).clamp(crate::video::LEAST, crate::video::MOST);
+        // Down at once, up no more than double with each train.
+        self.held = wanted.min(self.held * 2.0);
+        if std::env::var("KARST_TRACE").as_deref() == Ok("3") {
+            karst::log!("train: {} packets, {:.0} kbit/s shown, estimate {:.0} kbit/s", train.len(), speed / 1000.0, self.held / 1000.0);
+        }
+    }
+
+    fn settle(&mut self, now: Instant) {
+        // A train is over when nothing more of it has been reported for a while. On a slow
+        // connection its packets arrive, and are reported, over many reports.
+        if !self.train.is_empty() && now.saturating_duration_since(self.added) > Duration::from_millis(400) {
+            self.close();
+        }
+        // Not more often than once a second: each lowering needs time to show.
+        if now.saturating_duration_since(self.lowered) > Duration::from_secs(1) {
+            let loss = self.inner.stats().packet_loss.unwrap_or(0.0);
+            if loss > 0.05 || self.long_way >= 3 {
+                self.held = (self.held * 0.75).max(crate::video::LEAST);
+                self.lowered = now;
+                self.long_way = 0;
+            }
         }
         self.publish();
     }
@@ -129,13 +155,34 @@ impl<E: BandwidthEstimator> Published<E> {
 
 impl<E: BandwidthEstimator> BandwidthEstimator for Published<E> {
     fn on_reports(&mut self, now: Instant, reports: &[PacketReport]) {
-        self.arrived.extend(reports.iter().filter(|r| r.arrived).map(|r| (now, r.size)));
         self.inner.on_reports(now, reports);
+        crate::delay::reported(reports, self.inner.stats().round_trip_time);
+        for r in reports {
+            let Some(arrival) = r.arrival.filter(|_| r.arrived) else { continue };
+            if self.train.last().is_some_and(|t| r.departure.saturating_duration_since(t.0) > TRAIN_GAP) {
+                self.close();
+            }
+            self.train.push((r.departure, arrival, r.size as f64 * 8.0));
+            self.added = now;
+        }
+        // The newest packet that arrived left this long ago, and its report is only now here.
+        if let Some(left) = reports.iter().filter(|r| r.arrived).map(|r| r.departure).max() {
+            let way = now.saturating_duration_since(left).as_secs_f64();
+            self.least_way = self.least_way.min(way);
+            self.long_way = if way > self.least_way + 0.3 { self.long_way + 1 } else { 0 };
+        }
         self.settle(now);
     }
 
+    /// What the library paces the packets at. Not the estimate: a picture that is made has to
+    /// leave at once, or a wrong estimate turns into waiting, and only packets that leave
+    /// together show what the connection carries. How much is made is what follows the
+    /// estimate (see video.rs), and what is on its way (see delay.rs).
     fn target_bitrate(&self) -> f64 {
-        self.held
+        // The library only passes this on to its pacing when it differs from the last time,
+        // and its pacing starts far lower. So it differs each time, by one bit a second.
+        let turn = self.asked.fetch_add(1, Ordering::Relaxed) % 2;
+        (self.held * 4.0).max(20_000_000.0) + turn as f64
     }
 
     fn handle_timeout(&mut self, now: Instant) {

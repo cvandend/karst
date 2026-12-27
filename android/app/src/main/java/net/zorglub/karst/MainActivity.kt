@@ -727,6 +727,9 @@ private fun SessionScreen(host: Host, store: Store, locked: Boolean, onExit: () 
                         val lines = buildList {
                             add("Picture of ${now.optInt("w")} x ${now.optInt("h")}, ${now.optInt("fps")} frames/s, ${speed(now.optInt("kbps"))}")
                             if (now.optInt("est") > 0) add("Your connection carries about ${speed(now.optInt("est"))}")
+                            // The way there for the tap, the way back for the picture.
+                            val shows = now.optInt("behind")
+                            if (now.optInt("behind") > 0) add("Each tap shows after about ${if (shows >= 1000) "%.1f s".format(shows / 1000.0) else "$shows ms"}")
                             add("Encoded by ${now.optString("enc")}")
                         }
                         lines.forEach { Text(it, fontSize = 14.sp, lineHeight = 20.sp, color = StoneLight, modifier = Modifier.padding(horizontal = 24.dp)) }
