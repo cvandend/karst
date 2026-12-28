@@ -275,7 +275,6 @@ private fun AddSheet(scanned: String, onPaired: (List<Host>) -> Unit) {
     var busy by remember { mutableStateOf(false) }
     // A browser that asks for this phone's computers, by the name it gave, until the answer.
     var asking by remember { mutableStateOf<String?>(null) }
-    var granted by remember { mutableStateOf<String?>(null) }
     fun attempt(work: suspend () -> Unit) {
         busy = true
         scope.launch {
@@ -290,7 +289,6 @@ private fun AddSheet(scanned: String, onPaired: (List<Host>) -> Unit) {
         }
     }
     fun go() = attempt {
-        granted = null
         when {
             // A browser's code: it wants the computers this phone has. That is asked first.
             Share.parseAsk(code) != null ->
@@ -305,7 +303,12 @@ private fun AddSheet(scanned: String, onPaired: (List<Host>) -> Unit) {
             onDismissRequest = { asking = null },
             title = { Text("Grant access?") },
             text = { Text("$name gets access to ${if (count == 1) "1 computer" else "$count computers"}.") },
-            confirmButton = { TextButton(onClick = { asking = null; attempt { grantBrowser(context, code, name); granted = "$name added." } }) { Text("Grant") } },
+            confirmButton = { TextButton(onClick = { asking = null; attempt {
+                grantBrowser(context, code, name)
+                // Done: the sheet goes, and a short notice says who was added.
+                android.widget.Toast.makeText(context, "$name added.", android.widget.Toast.LENGTH_SHORT).show()
+                onPaired(emptyList())
+            } }) { Text("Grant") } },
             dismissButton = { TextButton(onClick = { asking = null }) { Text("Cancel") } },
         )
     }
@@ -319,7 +322,6 @@ private fun AddSheet(scanned: String, onPaired: (List<Host>) -> Unit) {
         )
         OutlinedTextField(code, { code = it; error = null }, label = { Text("Pairing code") }, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp)) }
-        granted?.let { Text(it, color = Accent, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp)) }
         Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(onClick = {
                 val clip = (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
