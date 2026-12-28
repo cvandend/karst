@@ -22,8 +22,22 @@
   <p id="unsupported" class="notice warn" hidden>Browser lacks WebRTC or WebCrypto.</p>
   <ul id="hosts"></ul>
   <p id="empty" class="notice" hidden>No computers paired.</p>
-  <button id="add" class="primary">Add computer</button>
+  <div class="row home-row">
+    <button id="add" class="primary">Add computer</button>
+    <button id="logout" hidden>Log out</button>
+  </div>
 </main>
+
+<dialog id="leaving">
+  <form method="dialog">
+    <h2>Log out?</h2>
+    <p class="notice">Removes all computers and this browser's key.</p>
+    <div class="row">
+      <button value="no">Cancel</button>
+      <button id="logout-yes" value="yes" class="primary">Log out</button>
+    </div>
+  </form>
+</dialog>
 
 <dialog id="pairing">
   <form method="dialog">
@@ -68,11 +82,12 @@
         <button id="zoom-fit" title="Fit to window">100 %</button>
         <button id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
       </span>
-      <button id="act-cad" hidden>Ctrl + Alt + Del</button>
-      <button id="act-keys" hidden>Keyboard</button>
-      <button id="act-menu">Settings</button>
-      <button id="act-full">Full screen</button>
-      <button id="act-end">Disconnect</button>
+      <button id="act-cad" data-icon="Keys" hidden>Ctrl + Alt + Del</button>
+      <button id="act-keys" data-icon="Keyboard" hidden>Keyboard</button>
+      <button id="act-files" data-icon="Folder" hidden>Files</button>
+      <button id="act-menu" data-icon="Settings">Settings</button>
+      <button id="act-full" data-icon="Full">Full screen</button>
+      <button id="act-end" data-icon="Leave">Disconnect</button>
     </div>
   </nav>
 
@@ -95,6 +110,31 @@
     <button id="act-restart">Restart computer</button>
   </aside>
 </section>
+
+<dialog id="files">
+  <div class="files-head">
+    <button id="files-up" data-icon="ArrowUp">Parent folder</button>
+    <h2 id="files-title">Files</h2>
+    <button id="files-close" data-icon="Close">Close</button>
+  </div>
+  <div class="files-tools">
+    <input id="files-search" type="search" placeholder="Search" autocomplete="off" spellcheck="false">
+    <button id="files-send" class="primary">Send files</button>
+    <input id="files-pick" type="file" multiple hidden>
+  </div>
+  <div class="files-sort">
+    <button data-sort="name">Name</button>
+    <button data-sort="date">Modified</button>
+    <button data-sort="size">Size</button>
+  </div>
+  <ul id="files-list"></ul>
+  <p id="files-note" class="notice" hidden></p>
+  <div id="files-job" hidden>
+    <span id="files-job-text"></span>
+    <progress id="files-job-bar" max="1" value="0"></progress>
+    <button id="files-job-stop">Cancel</button>
+  </div>
+</dialog>
 
 <script type="module" src="karst.js"></script>
 </body>

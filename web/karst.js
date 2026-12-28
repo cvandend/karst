@@ -49,6 +49,14 @@ const Keys = {
     });
     return (this.known = made);
   },
+  /** Throws the key away. What a host knows this browser by is then of no use to anybody. */
+  async forget() {
+    this.known = null;
+    await new Promise((done) => {
+      const gone = indexedDB.deleteDatabase("karst");
+      gone.onsuccess = gone.onerror = gone.onblocked = () => done();
+    });
+  },
   /** Uncompressed point, as text. */
   async pub() {
     return b64(await crypto.subtle.exportKey("raw", (await this.pair()).publicKey));
@@ -90,6 +98,10 @@ const Store = {
   hosts() {
     return this.get("hosts", []);
   },
+  /** Everything this page has kept: computers, vouch notes, settings. */
+  clear() {
+    for (const key of Object.keys(localStorage)) if (key.startsWith("karst.")) localStorage.removeItem(key);
+  },
   add(host) {
     this.set("hosts", [...this.hosts().filter((h) => h.id !== host.id), host]);
   },
@@ -105,6 +117,32 @@ const Store = {
 // ── The relay ───────────────────────────────────────────────────────────────
 
 const isRelay = (t) => /^wss?:\/\/\S{2,190}$/.test(t);
+
+/**
+ * Asks a host to take this browser off its list. True when the host did; a host that is
+ * offline keeps the entry, which is of no use to anybody once the key here is gone.
+ */
+async function forget(host) {
+  const myPub = await Keys.pub();
+  const nc = b64(crypto.getRandomValues(new Uint8Array(16)));
+  const sig = await Keys.sign(`karst1|forget|${host.id}|${nc}`);
+  return new Promise((done) => {
+    let sent = false;
+    const end = (ok) => { clearTimeout(timer); relay.close(); done(ok); };
+    const timer = setTimeout(() => end(false), 5000);
+    const relay = new Relay(host.relay, host.id, (ev) => {
+      if (ev.t === "hello" && !sent) {
+        if (!ev.online) return end(false);
+        sent = true;
+        relay.send({ t: "forget", pub: myPub, nc, sig });
+      } else if (ev.t === "offline") {
+        end(false);
+      } else if (ev.t === "msg") {
+        end(ev.d?.t === "forgotten");
+      }
+    }, () => end(false));
+  });
+}
 
 class Relay {
   constructor(relay, hostId, onEvent, onClosed) {
@@ -371,6 +409,10 @@ class Session {
       const ch = e.channel;
       if (ch.label === "files") {
         this.files = ch;
+        ch.binaryType = "arraybuffer";
+        // The host waits when this much file data is still on its way; so does this side.
+        ch.bufferedAmountLowThreshold = 256 * 1024;
+        ch.onmessage = (m) => this.state !== "ended" && this.on.file?.(m.data);
       } else if (ch.label === "input") {
         this.channel = ch;
         ch.onmessage = (m) => this.onInput(m.data);
@@ -468,6 +510,30 @@ class Session {
     if (this.channel?.readyState === "open") this.channel.send(JSON.stringify(msg));
   }
 
+  /** A message on the "files" channel. False when it could not be sent. */
+  sendFile(data) {
+    if (this.files?.readyState !== "open") return false;
+    try {
+      this.files.send(typeof data === "string" || data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? data : JSON.stringify(data));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Waits until the file data that was handed over has mostly left. */
+  async fileRoom() {
+    const ch = this.files;
+    while (ch?.readyState === "open" && ch.bufferedAmount > 1024 * 1024) {
+      await new Promise((go) => {
+        const done = () => { ch.removeEventListener("bufferedamountlow", done); clearTimeout(timer); go(); };
+        const timer = setTimeout(done, 1000);
+        ch.addEventListener("bufferedamountlow", done);
+      });
+    }
+    return ch?.readyState === "open";
+  }
+
   close() {
     this.end(null);
   }
@@ -507,6 +573,33 @@ for (let i = 0; i < 10; i++) { VK["Digit" + i] = 48 + i; VK["Numpad" + i] = 96 +
 for (let i = 1; i <= 12; i++) VK["F" + i] = 111 + i;
 const MODIFIERS = new Set([16, 17, 18, 91, 92]);
 
+// ── Icons ───────────────────────────────────────────────────────────────────
+// The Android app's own: one line weight, round ends, on a 24 by 24 grid. A stroke that
+// starts with "fill:" is filled instead.
+
+const ICONS = {
+  Leave: ["M3 20 V11 A6 6 0 0 1 13.2 6.8", "M9 15 H21 M17.5 11.5 L21 15 L17.5 18.5"],
+  Keyboard: ["M4.5 6 H19.5 A2.5 2.5 0 0 1 22 8.5 V15.5 A2.5 2.5 0 0 1 19.5 18 H4.5 A2.5 2.5 0 0 1 2 15.5 V8.5 A2.5 2.5 0 0 1 4.5 6 Z", "M6.5 10 H6.6 M10.2 10 H10.3 M13.8 10 H13.9 M17.4 10 H17.5 M8.5 14 H15.5"],
+  Settings: ["M4 7 H13 M17 7 H20 M4 12 H7 M11 12 H20 M4 17 H13 M17 17 H20", "M15 5 A2 2 0 1 1 15 9 A2 2 0 1 1 15 5 Z", "M9 10 A2 2 0 1 1 9 14 A2 2 0 1 1 9 10 Z", "M15 15 A2 2 0 1 1 15 19 A2 2 0 1 1 15 15 Z"],
+  Keys: ["M12 3 L19 5.8 V11.5 C19 16 16.2 19.4 12 21 C7.8 19.4 5 16 5 11.5 V5.8 Z", "fill:M12 9 A1.7 1.7 0 1 1 12 12.4 A1.7 1.7 0 1 1 12 9 Z", "M12 12 V15"],
+  Folder: ["M3 7.5 A1.5 1.5 0 0 1 4.5 6 H9 L11 8 H19.5 A1.5 1.5 0 0 1 21 9.5 V17.5 A1.5 1.5 0 0 1 19.5 19 H4.5 A1.5 1.5 0 0 1 3 17.5 Z"],
+  // Full screen: the four corners of the picture.
+  Full: ["M4 9 V6 A2 2 0 0 1 6 4 H9 M15 4 H18 A2 2 0 0 1 20 6 V9 M20 15 V18 A2 2 0 0 1 18 20 H15 M9 20 H6 A2 2 0 0 1 4 18 V15"],
+  Remove: ["M4.5 7 H19.5 M9.5 7 V4.5 H14.5 V7", "M6.5 7 L7.5 19.5 H16.5 L17.5 7", "M10.3 10.5 V16 M13.7 10.5 V16"],
+  ArrowUp: ["M12 19 V5 M6.5 10.5 L12 5 L17.5 10.5"],
+  Close: ["M6 6 L18 18 M18 6 L6 18"],
+};
+
+/** Turns a button into its icon; what it said becomes what it is called. */
+function iconButton(button, name) {
+  const label = button.title || button.textContent.trim();
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.classList.add("icon");
+  button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name].map((s) => (s.startsWith("fill:") ? `<path class="fill" d="${s.slice(5)}"/>` : `<path d="${s}"/>`)).join("")}</svg>`;
+}
+document.querySelectorAll("button[data-icon]").forEach((b) => iconButton(b, b.dataset.icon));
+
 // ── The screens of this page ────────────────────────────────────────────────
 
 const video = $("video");
@@ -542,13 +635,19 @@ function listHosts() {
   list.replaceChildren();
   const hosts = Store.hosts();
   $("empty").hidden = hosts.length > 0;
+  $("logout").hidden = hosts.length === 0;
   for (const host of hosts) {
     const li = document.createElement("li");
     const open = Object.assign(document.createElement("button"), { className: "open", textContent: host.name });
     open.onclick = () => connect(host);
-    const remove = Object.assign(document.createElement("button"), { className: "remove", textContent: "Remove", title: `Remove ${host.name}` });
+    const remove = Object.assign(document.createElement("button"), { className: "remove", title: `Remove ${host.name}` });
+    iconButton(remove, "Remove");
     remove.onclick = () => {
-      if (confirm(`Remove ${host.name}?`)) { Store.remove(host.id); listHosts(); }
+      if (!confirm(`Remove ${host.name}?`)) return;
+      // The computer drops this browser as well, when it is online.
+      forget(host).catch(() => {});
+      Store.remove(host.id);
+      listHosts();
     };
     li.append(open, remove);
     list.append(li);
@@ -585,6 +684,19 @@ function showAsk() {
     lost: () => { $("ask-code").replaceChildren(); $("ask-state").textContent = "Relay unreachable."; },
   });
 }
+
+// For a browser that is not one's own: nothing of Karst is left in it afterwards.
+$("logout").onclick = () => { $("leaving").returnValue = ""; $("leaving").showModal(); };
+$("leaving").addEventListener("close", async () => {
+  if ($("leaving").returnValue !== "yes") return;
+  $("logout").disabled = $("add").disabled = true;
+  $("logout").textContent = "Logging out…";
+  // While the key is still here: every computer that is online drops this browser too.
+  await Promise.all(Store.hosts().map((host) => forget(host).catch(() => false)));
+  Store.clear();
+  await Keys.forget();
+  location.reload();
+});
 
 $("add").onclick = () => {
   $("code").value = "";
@@ -640,6 +752,7 @@ function connect(host, again = false) {
       video.play().catch(() => {});
     },
     message: onHost,
+    file: onFile,
     state: (state, reason) => {
       if (session !== ui.session) return;
       if (state === "connected") {
@@ -650,6 +763,7 @@ function connect(host, again = false) {
         return;
       }
       releaseKeys();
+      filesLost();
       video.srcObject = null;
       ui.session = null;
       if (ui.closing || reason === null) return leave();
@@ -690,6 +804,7 @@ function onHost(msg) {
     ui.can = new Set(msg.can || []);
     ui.screen = { w: msg.w | 0, h: msg.h | 0 };
     $("act-cad").hidden = !ui.can.has("cad");
+    $("act-files").hidden = !ui.can.has("files");
     $("row-sound").hidden = !ui.can.has("sound");
     $("row-clip").hidden = !ui.can.has("clip") || !navigator.clipboard;
     $("act-restart").hidden = msg.os === "macos";
@@ -853,9 +968,255 @@ $("act-full").onclick = async () => {
   back();
 };
 document.addEventListener("fullscreenchange", () => {
-  $("act-full").textContent = document.fullscreenElement ? "Exit full screen" : "Full screen";
+  const label = document.fullscreenElement ? "Exit full screen" : "Full screen";
+  $("act-full").title = label;
+  $("act-full").setAttribute("aria-label", label);
   if (!document.fullscreenElement) navigator.keyboard?.unlock?.();
   layout();
+});
+
+// ── Files ───────────────────────────────────────────────────────────────────
+// The host's folders are looked through here; a file is got with a click and sent with the
+// button or by dropping it on this window. Requests and answers are text, file data is
+// binary: four bytes that say which transfer, then the bytes.
+
+const CHUNK = 16000;
+const FILE_ERRORS = { locked: "Computer locked.", nobody: "Nobody signed in.", denied: "Access denied.", gone: "Not found.", full: "Disk full.", late: "No answer.", failed: "Transfer failed." };
+const files = {
+  id: 1,
+  path: "",
+  up: null,
+  items: [],
+  listing: 0,
+  late: 0,
+  job: null,
+  sort: Store.get("fileSort", "name"),
+};
+
+function filesNote(text) {
+  $("files-note").hidden = !text;
+  $("files-note").textContent = text || "";
+}
+
+function listFiles(path, query) {
+  const id = (files.listing = ++files.id);
+  files.pending = [];
+  filesNote(query ? "Searching…" : "");
+  clearTimeout(files.late);
+  // A Mac may first ask its owner whether Karst may open the folder.
+  files.late = setTimeout(() => { if (files.listing === id) { files.listing = 0; filesNote(FILE_ERRORS.late); } }, 20000);
+  const ask = { t: "ls", id, p: path };
+  if (query) ask.q = query;
+  if (!ui.session?.sendFile(ask)) filesNote(FILE_ERRORS.failed);
+}
+
+const sizeText = (n) => (n < 1000 ? `${n} B` : n < 1e6 ? `${(n / 1e3).toFixed(0)} kB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(2)} GB`);
+const dateText = (s) => (s ? new Date(s * 1000).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" }) : "");
+// A folder's listing gives names; the host's way of joining folder and name is Windows'.
+const pathOf = (item) => item.p || (files.path.endsWith("\\") ? files.path + item.n : `${files.path}\\${item.n}`);
+
+function showFiles() {
+  const key = files.sort.replace(/^-/, "");
+  const turn = files.sort.startsWith("-") ? -1 : 1;
+  const by = { name: (a, b) => a.n.localeCompare(b.n, undefined, { numeric: true, sensitivity: "base" }), date: (a, b) => a.m - b.m, size: (a, b) => a.s - b.s }[key];
+  const sorted = [...files.items].sort((a, b) => (!!b.d - !!a.d) || turn * by(a, b) || a.n.localeCompare(b.n));
+  document.querySelectorAll(".files-sort button").forEach((b) => {
+    b.classList.toggle("on", b.dataset.sort === key);
+    b.textContent = { name: "Name", date: "Modified", size: "Size" }[b.dataset.sort] + (b.dataset.sort === key ? (turn > 0 ? " ↑" : " ↓") : "");
+  });
+  $("files-list").replaceChildren(...sorted.map((item) => {
+    const li = document.createElement("li");
+    if (item.d) li.className = "dir";
+    for (const [cls, text] of [["n", item.n], ["m", dateText(item.m)], ["s", item.d ? "" : sizeText(item.s)]]) li.append(Object.assign(document.createElement("span"), { className: cls, textContent: text }));
+    li.title = item.p || item.n;
+    li.onclick = () => (item.d ? openFolder(pathOf(item)) : getFile(item));
+    return li;
+  }));
+  $("files-title").textContent = files.name || "Files";
+  $("files-up").disabled = files.up === null;
+}
+
+function openFolder(path) {
+  $("files-search").value = "";
+  listFiles(path);
+}
+
+function jobShow(text, part) {
+  $("files-job").hidden = text === null;
+  $("files-job-text").textContent = text || "";
+  $("files-job-bar").value = part || 0;
+}
+
+function jobEnd(note) {
+  const job = files.job;
+  files.job = null;
+  jobShow(null);
+  if (note) filesNote(note);
+  job?.finish?.();
+}
+
+/** Gets one file from the host: to a place the person picks, or to the downloads. */
+async function getFile(item) {
+  if (files.job) return;
+  const job = (files.job = { kind: "get", id: ++files.id, name: item.n, size: item.s, got: 0, parts: [], writing: Promise.resolve() });
+  jobShow(`Getting ${item.n}…`, 0);
+  filesNote("");
+  if (window.showSaveFilePicker) {
+    try {
+      // Straight to disk, so a large file does not have to fit in memory.
+      job.out = await (await showSaveFilePicker({ suggestedName: item.n })).createWritable();
+    } catch (e) {
+      if (files.job === job) jobEnd(e?.name === "AbortError" ? "" : FILE_ERRORS.failed);
+      return;
+    }
+  }
+  if (files.job !== job) return job.out?.abort?.();
+  if (!ui.session?.sendFile({ t: "get", id: job.id, p: pathOf(item) })) jobEnd(FILE_ERRORS.failed);
+}
+
+/** Sends files to the folder that is shown; from the first list, to the host's downloads. */
+async function sendFiles(list) {
+  const dir = files.path;
+  for (const file of list) {
+    if (files.job || !ui.session) return;
+    const job = (files.job = { kind: "put", id: ++files.id, name: file.name, size: file.size, sent: 0 });
+    jobShow(`Sending ${file.name}…`, 0);
+    filesNote("");
+    const ended = new Promise((finish) => { job.finish = finish; });
+    const opened = new Promise((go) => { job.opened = go; });
+    if (!ui.session.sendFile({ t: "put", id: job.id, dir, name: file.name, size: file.size })) jobEnd(FILE_ERRORS.failed);
+    if (await Promise.race([opened, ended.then(() => false)])) {
+      for (let at = 0; at < file.size && files.job === job; at += 256 * 1024) {
+        let block;
+        try {
+          block = new Uint8Array(await file.slice(at, at + 256 * 1024).arrayBuffer());
+        } catch {
+          ui.session?.sendFile({ t: "stop", id: job.id });
+          jobEnd(FILE_ERRORS.failed);
+          break;
+        }
+        for (let i = 0; i < block.length && files.job === job; i += CHUNK) {
+          const part = block.subarray(i, i + CHUNK);
+          const msg = new Uint8Array(4 + part.length);
+          new DataView(msg.buffer).setUint32(0, job.id);
+          msg.set(part, 4);
+          if (!(await ui.session?.fileRoom()) || !ui.session.sendFile(msg)) { jobEnd(FILE_ERRORS.failed); break; }
+          job.sent += part.length;
+        }
+        if (files.job === job) jobShow(`Sending ${file.name}…`, job.sent / Math.max(1, file.size));
+      }
+      if (files.job === job) ui.session?.sendFile({ t: "end", id: job.id });
+    }
+    await ended;
+  }
+  // The new files show in the folder they went to.
+  if (ui.session && $("files").open && files.path === dir && dir) listFiles(dir);
+}
+
+function onFile(data) {
+  const job = files.job;
+  if (typeof data !== "string") {
+    if (!job || job.kind !== "get" || new DataView(data).getUint32(0) !== job.id) return;
+    const part = new Uint8Array(data, 4);
+    job.got += part.length;
+    if (job.out) job.writing = job.writing.then(() => job.out.write(part)).catch(() => { job.broken = true; });
+    else job.parts.push(part);
+    jobShow(`Getting ${job.name}…`, job.got / Math.max(1, job.size));
+    return;
+  }
+  let msg;
+  try { msg = JSON.parse(data); } catch { return; }
+  if (msg.t === "ls" && msg.id === files.listing) {
+    files.pending.push(...(msg.items || []));
+    if (msg.more) return;
+    clearTimeout(files.late);
+    files.listing = 0;
+    Object.assign(files, { path: msg.p || "", name: msg.name || "", up: msg.up ?? null, items: files.pending });
+    filesNote(msg.cut ? "List cut short." : files.items.length ? "" : "Empty.");
+    showFiles();
+  } else if (msg.t === "err" && msg.id === files.listing) {
+    clearTimeout(files.late);
+    files.listing = 0;
+    filesNote(FILE_ERRORS[msg.code] || FILE_ERRORS.failed);
+  } else if (job && msg.id === job.id) {
+    if (msg.t === "err") {
+      job.out?.abort?.().catch(() => {});
+      jobEnd(FILE_ERRORS[msg.code] || FILE_ERRORS.failed);
+    } else if (msg.t === "get") {
+      job.size = msg.size;
+    } else if (msg.t === "put") {
+      job.name = msg.name || job.name;
+      job.opened(true);
+    } else if (msg.t === "done" && job.kind === "put") {
+      jobEnd(`Sent ${job.name}.`);
+    } else if (msg.t === "done") {
+      finishGet(job);
+    }
+  }
+}
+
+async function finishGet(job) {
+  if (job.out) {
+    await job.writing;
+    try {
+      if (job.broken) throw new Error("write");
+      await job.out.close();
+    } catch {
+      if (files.job === job) jobEnd(FILE_ERRORS.failed);
+      return;
+    }
+  } else {
+    const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob(job.parts)), download: job.name });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  }
+  if (files.job === job) jobEnd(`Got ${job.name}.`);
+}
+
+function stopJob() {
+  const job = files.job;
+  if (!job) return;
+  ui.session?.sendFile({ t: "stop", id: job.id });
+  job.out?.abort?.().catch(() => {});
+  jobEnd("Cancelled.");
+}
+
+/** The session is gone, and every transfer with it. */
+function filesLost() {
+  if (files.job) { files.job.out?.abort?.().catch(() => {}); jobEnd(""); }
+  clearTimeout(files.late);
+  if ($("files").open) $("files").close();
+}
+
+$("act-files").onclick = () => {
+  $("menu").hidden = true;
+  releaseKeys();
+  $("files").showModal();
+  if (!files.items.length || files.host !== ui.host.id) { files.host = ui.host.id; files.items = []; showFiles(); listFiles(""); }
+};
+$("files-close").onclick = () => $("files").close();
+$("files").addEventListener("close", back);
+$("files-up").onclick = () => files.up !== null && openFolder(files.up);
+$("files-search").onkeydown = (e) => { if (e.key === "Enter") listFiles(files.path, e.target.value.trim()); };
+$("files-search").addEventListener("search", (e) => { if (!e.target.value) listFiles(files.path); });
+$("files-send").onclick = () => $("files-pick").click();
+$("files-pick").onchange = (e) => { const list = [...e.target.files]; e.target.value = ""; sendFiles(list); };
+$("files-job-stop").onclick = stopJob;
+document.querySelectorAll(".files-sort button").forEach((b) => {
+  b.onclick = () => {
+    const key = b.dataset.sort;
+    // A second click on the same heading turns the order round.
+    files.sort = files.sort === key ? `-${key}` : key;
+    Store.set("fileSort", files.sort);
+    showFiles();
+  };
+});
+for (const type of ["dragenter", "dragover"]) $("files").addEventListener(type, (e) => { e.preventDefault(); $("files").classList.add("drop"); });
+$("files").addEventListener("dragleave", () => $("files").classList.remove("drop"));
+$("files").addEventListener("drop", (e) => {
+  e.preventDefault();
+  $("files").classList.remove("drop");
+  sendFiles([...e.dataTransfer.files].filter((f) => f.size || f.type));
 });
 
 // ── Mouse and touch ─────────────────────────────────────────────────────────

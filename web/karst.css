@@ -104,6 +104,33 @@ dialog .row { margin-top: 18px; }
 #ask-code svg { display: block; width: 100%; height: 100%; }
 #ask-state { margin: 8px 0 0; font-size: 14px; }
 
+/* ── Files ── */
+
+#files { width: min(640px, calc(100vw - 32px)); height: min(680px, calc(100vh - 32px)); padding: 16px; }
+#files[open] { display: flex; flex-direction: column; gap: 10px; }
+#files.drop { outline: 2px dashed var(--accent); outline-offset: -8px; }
+.files-head { display: flex; align-items: center; gap: 10px; }
+.files-head h2 { flex: 1; margin: 0; font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files-tools { display: flex; gap: 10px; }
+.files-tools input[type="search"] { flex: 1; }
+.files-sort { display: grid; grid-template-columns: 1fr 150px 90px; gap: 8px; padding: 0 10px; }
+.files-sort button { background: none; padding: 2px 0; text-align: left; color: var(--stone-light); font-size: 13px; border-radius: 0; }
+.files-sort button:hover { color: #fff; background: none; }
+.files-sort button.on { color: var(--accent); }
+.files-sort button:nth-child(3) { text-align: right; }
+#files-list { flex: 1; overflow-y: auto; list-style: none; margin: 0; padding: 0; border: 1px solid var(--stone-line); border-radius: 10px; }
+#files-list li { display: grid; grid-template-columns: 1fr 150px 90px; gap: 8px; padding: 7px 10px; cursor: pointer; font-size: 14px; }
+#files-list li:hover { background: var(--stone-up); }
+#files-list li.dir .n { color: var(--accent); }
+#files-list .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#files-list .m, #files-list .s { color: var(--stone-light); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#files-list .s { text-align: right; }
+#files-note { margin: 0; font-size: 14px; }
+#files-job { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+#files-job-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#files-job progress { width: 120px; accent-color: var(--accent); }
+#files-job button { padding: 5px 10px; }
+
 /* ── A session ── */
 
 #session { position: fixed; inset: 0; background: #000; overflow: hidden; }
@@ -142,8 +169,11 @@ dialog .row { margin-top: 18px; }
 #bar {
   position: absolute;
   top: 0;
-  left: 50%;
-  transform: translateX(-50%);
+  /* Centred this way, it may be as wide as the window before its items wrap. */
+  left: 0;
+  right: 0;
+  margin: 0 auto;
+  width: max-content;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -153,7 +183,8 @@ dialog .row { margin-top: 18px; }
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  white-space: nowrap;
   justify-content: center;
   background: rgb(36 34 25 / 0.94);
   border: 1px solid var(--stone-line);
@@ -164,6 +195,9 @@ dialog .row { margin-top: 18px; }
 }
 #bar.shut #bar-items { display: none; }
 #bar-items button { padding: 6px 12px; border-radius: 8px; }
+button.icon { padding: 6px 8px !important; display: inline-flex; align-items: center; justify-content: center; }
+button.icon svg { width: 22px; height: 22px; display: block; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+button.icon svg .fill { fill: currentColor; stroke: none; }
 #bar-name { font-weight: 600; padding: 0 6px; }
 #zoom { display: flex; gap: 2px; }
 #zoom button { padding: 6px 10px; border-radius: 0; }
@@ -212,3 +246,10 @@ dialog .row { margin-top: 18px; }
 #menu select { background: var(--stone-up); border: 1px solid var(--stone-line); border-radius: 8px; padding: 6px 8px; max-width: 180px; }
 #menu .switch { display: flex; align-items: center; justify-content: space-between; flex-direction: row-reverse; cursor: pointer; }
 #menu .switch input { width: 18px; height: 18px; accent-color: var(--accent); }
+#hosts .remove.icon { padding: 14px 16px !important; }
+.files-head button.icon { padding: 8px !important; }
+/* A narrow window: the figures go first, then the name, so that the icons stay on one line. */
+@media (max-width: 640px) { #bar-stats { display: none; } }
+@media (max-width: 480px) { #bar-name { display: none; } #bar-items { gap: 3px; padding: 6px 4px; } #zoom-fit { min-width: 50px; } }
+.home-row { justify-content: space-between; align-items: center; }
+#leaving .notice { margin: 0; }

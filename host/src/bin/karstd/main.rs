@@ -612,6 +612,34 @@ fn on_client(ctx: &Arc<Ctx>, cid: &str, d: &Value) {
             log!("{} asked to wake a computer on this network, {sent} packet(s) sent ({})", device.name, macs.join(" "));
             ctx.send_to(cid, json!({ "t": "woke", "n": sent }));
         }
+        // A paired device takes itself off the list: a browser on a shared computer that logs out.
+        "forget" => {
+            let public = B64.decode(d["pub"].as_str().unwrap_or("")).unwrap_or_default();
+            let nc = d["nc"].as_str().unwrap_or("");
+            let text = format!("karst1|forget|{}|{}", ctx.id.host_id, nc);
+            if nc.len() < 16 || !verify(&public, &text, d["sig"].as_str().unwrap_or("")) {
+                ctx.send_to(cid, json!({ "t": "error", "code": "unknown-device" }));
+                return;
+            }
+            let key = B64.encode(&public);
+            let removed = load_state().and_then(|mut state| {
+                let Some(at) = state.devices.iter().position(|x| x.pubkey == key) else { return Ok(None) };
+                let device = state.devices.remove(at);
+                save_state(&state)?;
+                Ok(Some(device.name))
+            });
+            match removed {
+                Ok(Some(name)) => log!("{name} logged out and was removed"),
+                Ok(None) => {}
+                Err(e) => {
+                    log!("a device could not be removed: {e:#}");
+                    ctx.send_to(cid, json!({ "t": "error", "code": "forget" }));
+                    return;
+                }
+            }
+            // Also when it was not on the list: what the device wanted is true either way.
+            ctx.send_to(cid, json!({ "t": "forgotten" }));
+        }
         "hello" => {
             // A computer that has only just been woken goes back to sleep unless told otherwise.
             input::stay_awake();
