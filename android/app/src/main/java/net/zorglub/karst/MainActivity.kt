@@ -273,12 +273,14 @@ private fun AddSheet(scanned: String, onPaired: (List<Host>) -> Unit) {
     var code by remember { mutableStateOf(scanned) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    fun go() {
+    // A browser that asks for this phone's computers, by the name it gave, until the answer.
+    var asking by remember { mutableStateOf<String?>(null) }
+    var granted by remember { mutableStateOf<String?>(null) }
+    fun attempt(work: suspend () -> Unit) {
         busy = true
         scope.launch {
             try {
-                // The code is a computer's, or one from another device that already has the computers.
-                onPaired(if (Share.parse(code) != null) joinShare(context, code) else listOf(pair(code)))
+                work()
             } catch (e: KarstException) {
                 error = e.message
             } catch (e: Exception) {
@@ -286,6 +288,26 @@ private fun AddSheet(scanned: String, onPaired: (List<Host>) -> Unit) {
             }
             busy = false
         }
+    }
+    fun go() = attempt {
+        granted = null
+        when {
+            // A browser's code: it wants the computers this phone has. That is asked first.
+            Share.parseAsk(code) != null ->
+                if (Store(context).hosts().isEmpty()) error = "No computers to share." else asking = askingBrowser(code)
+            // The code is a computer's, or one from another device that already has the computers.
+            else -> onPaired(if (Share.parse(code) != null) joinShare(context, code) else listOf(pair(code)))
+        }
+    }
+    asking?.let { name ->
+        val count = Store(context).hosts().size
+        AlertDialog(
+            onDismissRequest = { asking = null },
+            title = { Text("Grant access?") },
+            text = { Text("$name gets access to ${if (count == 1) "1 computer" else "$count computers"}.") },
+            confirmButton = { TextButton(onClick = { asking = null; attempt { grantBrowser(context, code, name); granted = "$name added." } }) { Text("Grant") } },
+            dismissButton = { TextButton(onClick = { asking = null }) { Text("Cancel") } },
+        )
     }
     // A scanned code needs no further tap.
     LaunchedEffect(Unit) { if (scanned.isNotBlank()) go() }
@@ -297,6 +319,7 @@ private fun AddSheet(scanned: String, onPaired: (List<Host>) -> Unit) {
         )
         OutlinedTextField(code, { code = it; error = null }, label = { Text("Pairing code") }, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp)) }
+        granted?.let { Text(it, color = Accent, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp)) }
         Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(onClick = {
                 val clip = (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip

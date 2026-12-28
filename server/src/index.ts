@@ -34,6 +34,8 @@ export default {
     if (url.pathname.startsWith("/v1/update/")) return env.ROOMS.get(env.ROOMS.idFromName("updates")).fetch(req);
     // Karst Support, the program for someone who wants help once, comes from the same release.
     if (url.pathname === "/support" && req.method === "GET") return env.ROOMS.get(env.ROOMS.idFromName("updates")).fetch(new Request(new URL("/v1/update/support/windows-x64", url), req));
+    // The web client asks this to learn that the page it came with is served by a relay.
+    if (url.pathname === "/v1/hello") return new Response("karst-relay", { headers: { "Cache-Control": "no-store" } });
     const m = url.pathname.match(/^\/v1\/(host|client)\/([0-9a-f]{32})$/);
     if (!m) return new Response(url.pathname === "/" ? "ok" : "not found", { status: url.pathname === "/" ? 200 : 404 });
     if (req.headers.get("Upgrade") !== "websocket") return new Response("expected a websocket", { status: 426 });

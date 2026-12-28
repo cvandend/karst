@@ -1,0 +1,214 @@
+:root {
+  --stone: #242219;
+  --stone-up: #34312a;
+  --stone-line: #4a463b;
+  --stone-light: #bdb39a;
+  --accent: #e0d5b6;
+  --warn: #ffb4a1;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--stone);
+  color: #fff;
+  font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+[hidden] { display: none !important; }
+
+button, select, input, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: var(--stone-up);
+  border: 0;
+  border-radius: 10px;
+  padding: 9px 16px;
+  cursor: pointer;
+}
+button:hover { background: var(--stone-line); }
+button.primary { background: var(--accent); color: #000; font-weight: 600; }
+button.primary:hover { filter: brightness(1.08); }
+button:disabled { opacity: 0.5; cursor: default; }
+
+.row { display: flex; gap: 10px; justify-content: flex-end; }
+.notice { color: var(--stone-light); margin: 12px 0; }
+.warn { color: var(--warn); }
+
+/* ── The list of computers ── */
+
+#home {
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 32px 20px;
+}
+#home header { display: flex; align-items: center; gap: 14px; margin-bottom: 28px; }
+#home h1 { font-size: 32px; margin: 0; font-weight: 600; }
+
+#hosts { list-style: none; margin: 0 0 20px; padding: 0; display: grid; gap: 10px; }
+#hosts li {
+  display: flex;
+  align-items: center;
+  background: var(--stone-up);
+  border-radius: 14px;
+  overflow: hidden;
+}
+#hosts .open {
+  flex: 1;
+  text-align: left;
+  background: none;
+  border-radius: 0;
+  padding: 16px 18px;
+  font-size: 17px;
+}
+#hosts .open:hover { background: var(--stone-line); }
+#hosts .remove {
+  background: none;
+  border-radius: 0;
+  color: var(--stone-light);
+  padding: 16px 18px;
+}
+#hosts .remove:hover { color: var(--warn); background: none; }
+
+/* ── Pairing ── */
+
+dialog {
+  background: var(--stone);
+  color: #fff;
+  border: 1px solid var(--stone-line);
+  border-radius: 16px;
+  padding: 22px;
+  width: min(460px, calc(100vw - 32px));
+}
+dialog::backdrop { background: rgb(0 0 0 / 0.6); }
+dialog h2 { margin: 0 0 14px; font-size: 20px; font-weight: 600; }
+dialog label { display: block; color: var(--stone-light); font-size: 14px; margin: 12px 0 6px; }
+dialog textarea, dialog input {
+  width: 100%;
+  background: var(--stone-up);
+  border: 1px solid var(--stone-line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  resize: none;
+}
+dialog textarea { font-family: ui-monospace, Consolas, monospace; font-size: 14px; word-break: break-all; }
+dialog .row { margin-top: 18px; }
+#ask { margin-top: 16px; text-align: center; }
+#ask-code { width: 220px; height: 220px; margin: 0 auto; border-radius: 10px; overflow: hidden; background: var(--stone-up); }
+#ask-code svg { display: block; width: 100%; height: 100%; }
+#ask-state { margin: 8px 0 0; font-size: 14px; }
+
+/* ── A session ── */
+
+#session { position: fixed; inset: 0; background: #000; overflow: hidden; }
+#stage { position: absolute; inset: 0; touch-action: none; user-select: none; -webkit-user-select: none; }
+#video { position: absolute; background: #000; pointer-events: none; }
+
+/* Takes what is typed. It is there and has the focus, but nobody sees it. */
+#keys {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  border: 0;
+  padding: 0;
+  resize: none;
+  font-size: 16px;
+  pointer-events: none;
+}
+
+#veil {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  background: rgb(36 34 25 / 0.92);
+  text-align: center;
+  padding: 24px;
+}
+#veil p { margin: 0; font-size: 18px; max-width: 460px; }
+
+#bar {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 100vw;
+}
+#bar-items {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+  background: rgb(36 34 25 / 0.94);
+  border: 1px solid var(--stone-line);
+  border-top: 0;
+  border-radius: 0 0 12px 12px;
+  padding: 6px 8px;
+  font-size: 14px;
+}
+#bar.shut #bar-items { display: none; }
+#bar-items button { padding: 6px 12px; border-radius: 8px; }
+#bar-name { font-weight: 600; padding: 0 6px; }
+#zoom { display: flex; gap: 2px; }
+#zoom button { padding: 6px 10px; border-radius: 0; }
+#zoom button:first-child { border-radius: 8px 0 0 8px; }
+#zoom button:last-child { border-radius: 0 8px 8px 0; }
+#zoom-fit { min-width: 62px; font-variant-numeric: tabular-nums; }
+#bar-stats { color: var(--stone-light); padding: 0 6px; font-variant-numeric: tabular-nums; }
+#bar-grip {
+  order: 2;
+  width: 64px;
+  height: 16px;
+  padding: 0;
+  border-radius: 0 0 8px 8px;
+  background: rgb(36 34 25 / 0.94);
+  border: 1px solid var(--stone-line);
+  border-top: 0;
+  position: relative;
+}
+#bar-grip::after {
+  content: "";
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  top: 5px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--stone-light);
+}
+
+#menu {
+  position: absolute;
+  top: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(300px, calc(100vw - 24px));
+  display: grid;
+  gap: 10px;
+  background: var(--stone);
+  border: 1px solid var(--stone-line);
+  border-radius: 14px;
+  padding: 14px;
+  font-size: 15px;
+}
+#menu hr { width: 100%; border: 0; border-top: 1px solid var(--stone-line); margin: 2px 0; }
+#menu .field { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#menu select { background: var(--stone-up); border: 1px solid var(--stone-line); border-radius: 8px; padding: 6px 8px; max-width: 180px; }
+#menu .switch { display: flex; align-items: center; justify-content: space-between; flex-direction: row-reverse; cursor: pointer; }
+#menu .switch input { width: 18px; height: 18px; accent-color: var(--accent); }

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#242219">
+<meta name="referrer" content="no-referrer">
+<!-- The relay this page meets a phone at: wss://relay.example. tools/web.py fills it in.
+     Left empty, the page asks the server it came from whether that is a relay. -->
+<meta name="karst-relay" content="">
+<title>Karst</title>
+<link rel="icon" href="karst.svg" type="image/svg+xml">
+<link rel="stylesheet" href="karst.css">
+</head>
+<body>
+
+<main id="home">
+  <header>
+    <img src="karst.svg" alt="" width="66" height="52">
+    <h1>Karst</h1>
+  </header>
+  <p id="unsupported" class="notice warn" hidden>Browser lacks WebRTC or WebCrypto.</p>
+  <ul id="hosts"></ul>
+  <p id="empty" class="notice" hidden>No computers paired.</p>
+  <button id="add" class="primary">Add computer</button>
+</main>
+
+<dialog id="pairing">
+  <form method="dialog">
+    <h2>Add computer</h2>
+    <label for="name">Device name</label>
+    <input id="name" maxlength="40" autocomplete="off">
+    <div id="ask" hidden>
+      <div id="ask-code"></div>
+      <p id="ask-state" class="notice"></p>
+    </div>
+    <label for="code">Pairing code</label>
+    <textarea id="code" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+    <p id="pair-error" class="notice warn" hidden></p>
+    <div class="row">
+      <button type="button" id="pair-cancel">Cancel</button>
+      <button type="button" id="pair-go" class="primary">Pair</button>
+    </div>
+  </form>
+</dialog>
+
+<section id="session" hidden>
+  <div id="stage">
+    <video id="video" autoplay playsinline disablepictureinpicture></video>
+    <textarea id="keys" aria-label="Keyboard" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+  </div>
+
+  <div id="veil">
+    <p id="veil-text"></p>
+    <div class="row">
+      <button id="veil-retry" class="primary" hidden>Try again</button>
+      <button id="veil-close">Close</button>
+    </div>
+  </div>
+
+  <nav id="bar">
+    <button id="bar-grip" title="Toolbar" aria-label="Toolbar"></button>
+    <div id="bar-items">
+      <span id="bar-name"></span>
+      <span id="bar-stats"></span>
+      <span id="zoom">
+        <button id="zoom-out" title="Zoom out" aria-label="Zoom out">&minus;</button>
+        <button id="zoom-fit" title="Fit to window">100 %</button>
+        <button id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+      </span>
+      <button id="act-cad" hidden>Ctrl + Alt + Del</button>
+      <button id="act-keys" hidden>Keyboard</button>
+      <button id="act-menu">Settings</button>
+      <button id="act-full">Full screen</button>
+      <button id="act-end">Disconnect</button>
+    </div>
+  </nav>
+
+  <aside id="menu" hidden>
+    <label class="field" id="row-screen" hidden>Screen
+      <select id="set-screen"></select>
+    </label>
+    <label class="field">Quality
+      <select id="set-quality">
+        <option value="auto">Auto</option>
+        <option value="sharp">Best quality</option>
+        <option value="fast">Fastest</option>
+      </select>
+    </label>
+    <label class="switch" id="row-sound" hidden><input type="checkbox" id="set-sound"><span>Remote audio</span></label>
+    <label class="switch" id="row-clip" hidden><input type="checkbox" id="set-clip"><span>Sync clipboard</span></label>
+    <label class="switch"><input type="checkbox" id="set-wall"><span>Hide wallpaper</span></label>
+    <hr>
+    <button id="act-lock">Lock computer</button>
+    <button id="act-restart">Restart computer</button>
+  </aside>
+</section>
+
+<script type="module" src="karst.js"></script>
+</body>
+</html>

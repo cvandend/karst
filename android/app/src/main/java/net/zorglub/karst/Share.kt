@@ -86,6 +86,14 @@ object Share {
         return Triple(raw.copyOfRange(0, 65), raw.copyOfRange(65, 81), relay)
     }
 
+    /** The asking browser's key, the secret and the relay, when [code] is a browser's code. */
+    fun parseAsk(code: String): Triple<ByteArray, ByteArray, String>? {
+        val raw = runCatching { Crypto.unb64(code.filterNot { it.isWhitespace() }) }.getOrNull() ?: return null
+        if (raw.size <= 82 || raw[0].toInt() != 4 || raw[81] != ASK_WITH_RELAY) return null
+        val relay = String(raw.copyOfRange(82, raw.size))
+        return if (isRelay(relay)) Triple(raw.copyOfRange(0, 65), raw.copyOfRange(65, 81), relay) else null
+    }
+
     private fun key(secret: ByteArray) = SecretKeySpec(Crypto.sha256("karst1|share|".toByteArray() + secret), "AES")
 
     fun seal(secret: ByteArray, what: JSONObject): JSONObject {
@@ -216,6 +224,52 @@ suspend fun joinShare(context: Context, code: String): List<Host> {
     } finally {
         relay.close()
     }
+}
+
+/**
+ * One sealed question to the browser that shows [code], and its sealed answer. The browser
+ * waits at the relay under its own key, the way a computer does.
+ */
+private suspend fun askBrowser(code: String, type: String, what: JSONObject, answerType: String): JSONObject {
+    val (asker, secret, meetAt) = Share.parseAsk(code) ?: throw KarstException("That doesn't look like a code from Karst.")
+    val events = Channel<JSONObject>(Channel.UNLIMITED)
+    val relay = Relay(meetAt, Crypto.hostId(asker), { events.trySend(it) }, { events.close() })
+    val waiting = "The browser isn't showing this code any more. Please open “Add computer” there again."
+    try {
+        return withTimeout(15_000) {
+            var sent = false
+            for (ev in events) {
+                when (ev.optString("t")) {
+                    "hello" -> if (ev.optBoolean("online") && !sent) {
+                        sent = true
+                        relay.send(Share.seal(secret, what).put("t", type))
+                    } else if (!sent) {
+                        throw KarstException(waiting)
+                    }
+                    "offline" -> throw KarstException(waiting)
+                    "msg" -> {
+                        val d = ev.getJSONObject("d")
+                        return@withTimeout (if (d.optString("t") == answerType) Share.open(secret, d) else null)
+                            ?: throw KarstException("The browser's answer could not be trusted.")
+                    }
+                }
+            }
+            throw KarstException("We couldn't reach the server. Please check your connection.")
+        }
+    } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+        throw KarstException("The browser didn't answer in time.")
+    } finally {
+        relay.close()
+    }
+}
+
+/** What the browser that shows [code] calls itself. */
+suspend fun askingBrowser(code: String): String = Share.tidy(askBrowser(code, "who", JSONObject(), "me").optString("name"))
+
+/** Passes this device's computers on to the browser that shows [code]. */
+suspend fun grantBrowser(context: Context, code: String, name: String) {
+    val (asker, _, _) = Share.parseAsk(code) ?: throw KarstException("That doesn't look like a code from Karst.")
+    askBrowser(code, "grant", Share.bundle(context, Crypto.b64(asker), name), "granted")
 }
 
 private fun qr(text: String): Bitmap {

@@ -17,6 +17,7 @@ third-party servers in the media path.
 | `karst` | `host/` | Rust | CLI: pairing, relay address, service install, releases |
 | `karst-tray` | `host/` | Rust, Win32 | Windows tray icon (macOS has a menu bar item inside `karstd`) |
 | Android app | `android/` | Kotlin, Jetpack Compose, libwebrtc | Client |
+| Web client | `web/` | Static HTML, CSS, JavaScript; WebRTC, WebCrypto | Client for desktop browsers |
 | Karst Relay | `server/` | TypeScript, Cloudflare Workers, Durable Objects | Signalling, TURN credentials, optional release hosting |
 
 ## Features
@@ -174,6 +175,39 @@ the local debug key if these are not set.
 On the host, choose **Pair a new phone** in the tray or menu bar (or run `karst pair`) and scan
 the QR code in the app. The code includes the relay address.
 
+### 5. Web client (optional)
+
+`web/` is five static files with no build step. Any static host works; it must be HTTPS
+(or `localhost`). `tools/web.py` writes a copy with the relay's address filled in:
+
+```
+python tools/web.py wss://your-relay.example dist/web
+```
+
+Releases carry the same files as `karst-web.zip`; there, set the `karst-relay` line of
+`index.html` by hand. Open the page and choose **Add computer**. Either scan the QR code it shows with the Android app
+(**Add a computer**) on a phone that is already paired: after a confirmation the phone passes
+on its hosts and a signed note that the hosts accept. Or paste a pairing code (`karst pair`
+prints it as text).
+
+The QR code needs a relay to meet at: the relay of a host the browser already has, the one in
+the `karst-relay` line, or the relay that serves the page. `server/wrangler.jsonc` serves `web/`
+as static assets, so a deployed relay also hosts the client at its own address.
+
+```
+cd web
+python -m http.server 8377 --bind 127.0.0.1
+```
+
+The device key is a non-extractable P-256 key in IndexedDB; paired hosts are kept in
+`localStorage`. Clearing site data removes both, and the browser has to be paired again. Whoever
+serves the page controls the code that uses the key, so host it yourself.
+
+Covered: screen, zoom, sound, mouse, touch, keyboard, clipboard, quality, screen choice, lock, restart,
+Ctrl+Alt+Del, wake-on-LAN through another paired host. Not covered: file transfer, single-window
+mode, passing hosts on to other devices, relays with `RELAY_KEY` (a browser cannot set the
+`Authorization` header on a WebSocket).
+
 ## CLI
 
 | Command | |
@@ -225,7 +259,7 @@ To use GitHub Releases of a fork instead, attach the files in `out` to a release
 `v<version>` and build with `KARST_RELEASES=https://github.com/<owner>/<repo>/releases`.
 
 `python tools/package.py out` adds the packages for a first install to `out`
-(`karst-windows-x64.zip`, `karst-macos-arm64.tar.gz`).
+(`karst-windows-x64.zip`, `karst-macos-arm64.tar.gz`, `karst-web.zip`).
 
 ## Continuous integration
 
@@ -235,7 +269,7 @@ job has no keystore and signs with the runner's debug key.
 
 ## Limitations
 
-- Android client only; no iOS client yet
+- Android and web clients only; no iOS app yet
 - One display per session
 - macOS host: no single-window mode, resolution switching, input blocking or screen blanking
 - The macOS app is not notarized

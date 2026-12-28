@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Makes the packages for a first install from a folder written by `karst release make`:
 karst-windows-x64.zip and karst-macos-arm64.tar.gz, with the same programs an installed Karst
-fetches when it updates itself.
+fetches when it updates itself, and karst-web.zip, the web client for any static host.
 
     python tools/package.py RELEASE_FOLDER
 """
@@ -43,6 +43,15 @@ def main(folder):
             add("Karst.icns", read(os.path.join(ROOT, "host", "mac", "Karst.icns")), 0o644)
             for n in EXTRA:
                 add(n, read(os.path.join(ROOT, n)), 0o644)
+        made.append(path)
+    # The web client as it is in the repository: whoever hosts it names their relay in index.html.
+    web = os.path.join(ROOT, "web")
+    if made and os.path.isdir(web):
+        path = os.path.join(folder, "karst-web.zip")
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            for n in sorted(os.listdir(web)):
+                z.writestr("karst-web/" + n, read(os.path.join(web, n)))
+            z.writestr("karst-web/LICENSE", read(os.path.join(ROOT, "LICENSE")))
         made.append(path)
     for p in made:
         print(f"{os.path.basename(p)}: {os.path.getsize(p) // 1000} kB")

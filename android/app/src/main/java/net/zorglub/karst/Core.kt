@@ -42,6 +42,8 @@ val LEGACY_RELAY: String = BuildConfig.LEGACY_RELAY
 /** In a code, after the key and the secret: the relay's address follows. */
 const val PAIR_WITH_RELAY: Byte = 2
 const val SHARE_WITH_RELAY: Byte = 3
+/** A browser's code: it asks a device that has the computers to pass them on. */
+const val ASK_WITH_RELAY: Byte = 4
 
 /** This phone's key lives in the Android Keystore and cannot be copied off the phone. */
 object Crypto {

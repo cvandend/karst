@@ -1,6 +1,8 @@
 {
   "name": "karst-relay",
   "main": "src/index.ts",
+  // The web client, served from the relay's own address. Everything under /v1/ stays the Worker's.
+  "assets": { "directory": "../web" },
   "compatibility_date": "2026-11-01",
   "workers_dev": true,
   "vars": { "RELEASE_PUB": "BLkDSNzjW3zQonNp8zcjHuuJXrfJSvOsr0lUWWaMz_oBMYsKTZ4KHSLdi1E5zL72VhyTgbQuCqLlXWuH4xwspQE" },
