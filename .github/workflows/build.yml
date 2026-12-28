@@ -1,0 +1,106 @@
+# Builds every part from a clean checkout. Runs for a version tag and by hand; not for every
+# push, to keep the minutes of a private repository.
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  host-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: host
+      - name: Build
+        working-directory: host
+        run: cargo build --release --locked
+      - name: Version
+        working-directory: host
+        run: target\release\karst.exe version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: karst-windows-x64
+          if-no-files-found: error
+          path: |
+            host/target/release/karstd.exe
+            host/target/release/karst.exe
+            host/target/release/karst-tray.exe
+            host/target/release/karst-support.exe
+            host/install-service.ps1
+            LICENSE
+            THIRD-PARTY-NOTICES.md
+
+  host-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: host
+      - name: Build
+        working-directory: host
+        run: cargo build --release --locked
+      - name: Version
+        working-directory: host
+        run: ./target/release/karst version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: karst-macos-arm64
+          if-no-files-found: error
+          path: |
+            host/target/release/karstd
+            host/target/release/karst
+            host/mac-install.sh
+            host/mac-install-login.sh
+            host/mac/Karst.icns
+            LICENSE
+            THIRD-PARTY-NOTICES.md
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      # Without a keystore the release build is signed with the runner's debug key: good for
+      # checking that it builds, not for installing over a released app.
+      - name: Build
+        working-directory: android
+        run: bash ./gradlew :app:assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: karst-android-debug-key
+          if-no-files-found: error
+          path: android/app/build/outputs/apk/release/*.apk
+
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Bundle
+        working-directory: server
+        run: npx --yes wrangler@4 deploy --dry-run --outdir dist
+
+  notices:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the crates
+        working-directory: host
+        run: cargo fetch --locked
+      # Fails when host/Cargo.lock changed and THIRD-PARTY-NOTICES.md was not made again.
+      - name: Check
+        run: python3 tools/notices.py && git diff --exit-code THIRD-PARTY-NOTICES.md

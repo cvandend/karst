@@ -133,6 +133,10 @@ cd host
 cargo build --release
 ```
 
+Or take a package from the [releases](../../releases): `karst-windows-x64.zip` or
+`karst-macos-arm64.tar.gz`. Each holds the programs and the install script of step 3. These
+programs carry this repository's release key and update themselves from its releases.
+
 ### 3. Install the host
 
 Windows (elevates once, installs a service under `%ProgramFiles%\Karst`, state in
@@ -220,6 +224,15 @@ karst release publish --from out        # upload to your relay
 To use GitHub Releases of a fork instead, attach the files in `out` to a release tagged
 `v<version>` and build with `KARST_RELEASES=https://github.com/<owner>/<repo>/releases`.
 
+`python tools/package.py out` adds the packages for a first install to `out`
+(`karst-windows-x64.zip`, `karst-macos-arm64.tar.gz`).
+
+## Continuous integration
+
+`.github/workflows/build.yml` builds the host on Windows and macOS, the Android app and the
+relay bundle from a clean checkout, for every `v*` tag and on manual dispatch. The Android
+job has no keystore and signs with the runner's debug key.
+
 ## Limitations
 
 - Android client only; no iOS client yet
@@ -232,4 +245,6 @@ To use GitHub Releases of a fork instead, attach the files in `out` to a release
 
 ## License
 
-[Apache License 2.0](LICENSE)
+[Apache License 2.0](LICENSE). Third-party software in the binaries is listed in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md); regenerate it with `python tools/notices.py`
+after a change of `host/Cargo.lock`.

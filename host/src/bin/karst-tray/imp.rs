@@ -50,6 +50,22 @@ fn message(text: &str) {
     unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide("Karst").as_ptr(), MB_OK | MB_ICONINFORMATION) };
 }
 
+/// What the icon did, for when it is gone and nobody knows why. Kept short.
+fn note(text: &str) {
+    use std::io::Write;
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+    let dir = PathBuf::from(local).join("Karst");
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join("tray.log");
+    if std::fs::metadata(&file).map(|m| m.len() > 64_000).unwrap_or(false) {
+        let _ = std::fs::remove_file(&file);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = writeln!(f, "{:02}:{:02}:{:02}Z {} (v{}, process {}) {text}", now / 3600 % 24, now / 60 % 60, now % 60, now / 86400, env!("CARGO_PKG_VERSION"), std::process::id());
+    }
+}
+
 // ── Starting and stopping ─────────────────────────────────────────────────────
 
 fn running() -> bool {
@@ -145,7 +161,10 @@ unsafe fn load_icon(size: i32) -> HICON {
     CreateIconFromResourceEx(ICON[at..].as_ptr(), len as u32, 1, 0x0003_0000, size, size, 0)
 }
 
-unsafe fn tray(hwnd: HWND, action: u32) {
+/// Whether the icon is in the taskbar. Windows may refuse it while the taskbar is busy.
+static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+unsafe fn tray(hwnd: HWND, action: u32) -> bool {
     let mut data: NOTIFYICONDATAW = zeroed();
     data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
     data.hWnd = hwnd;
@@ -156,7 +175,11 @@ unsafe fn tray(hwnd: HWND, action: u32) {
     for (i, c) in "Karst".encode_utf16().enumerate() {
         data.szTip[i] = c;
     }
-    Shell_NotifyIconW(action, &data);
+    let done = Shell_NotifyIconW(action, &data) != 0;
+    if action == NIM_ADD {
+        SHOWN.store(done, std::sync::atomic::Ordering::Relaxed);
+    }
+    done
 }
 
 const M_STATE: usize = 1;
@@ -227,19 +250,46 @@ fn own_file() -> Option<(u64, std::time::SystemTime)> {
     Some((meta.len(), meta.modified().ok()?))
 }
 
+/// How often a new icon was started without it taking over.
+static TRIED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// An update changes this program on disk while the old one keeps running. Once Karst is
-/// back, the icon starts the new one in its place.
+/// back, the icon starts the new one. This one stays until the new one has its icon up and
+/// tells it to leave: a new program that does not start must not leave the taskbar empty.
 unsafe fn renew(hwnd: HWND) {
+    if !SHOWN.load(std::sync::atomic::Ordering::Relaxed) && tray(hwnd, NIM_ADD) {
+        note("the icon is in the taskbar now");
+    }
     let now = own_file();
     if now.is_none() || now == *STARTED_AS.lock().unwrap() || !running() {
         return;
     }
-    CloseHandle(ONLY_ONE.swap(0, std::sync::atomic::Ordering::Relaxed) as HANDLE);
-    if std::process::Command::new(folder().join("karst-tray.exe")).spawn().is_ok() {
-        DestroyWindow(hwnd);
-    } else {
-        // Not this time; the next round tries again with the date as it is now.
+    let tried = TRIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if tried >= 5 {
+        note("the new icon did not take over after five starts; this one stays");
         *STARTED_AS.lock().unwrap() = now;
+        TRIED.store(0, std::sync::atomic::Ordering::Relaxed);
+        return;
+    }
+    match std::process::Command::new(folder().join("karst-tray.exe")).arg("--replace").spawn() {
+        Ok(child) => note(&format!("the program changed on disk: started the new icon (process {})", child.id())),
+        Err(e) => note(&format!("the program changed on disk, but the new icon did not start: {e}")),
+    }
+}
+
+/// Tells every other Karst icon of this person to leave.
+unsafe fn dismiss_others(own: HWND) -> u32 {
+    let class = wide("KarstTray");
+    let (mut found, mut after) = (0, null_mut());
+    loop {
+        after = FindWindowExW(null_mut(), after, class.as_ptr(), null());
+        if after.is_null() {
+            return found;
+        }
+        if after != own {
+            PostMessageW(after, WM_CLOSE, 0, 0);
+            found += 1;
+        }
     }
 }
 
@@ -251,10 +301,16 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         WM_TIMER if w == TIMER => renew(hwnd),
         WM_DESTROY => {
             tray(hwnd, NIM_DELETE);
+            note("leaving");
             PostQuitMessage(0);
         }
+        // Windows is signing out or shutting down.
+        WM_ENDSESSION if w != 0 => note("Windows is ending the session"),
         // Windows restarted the taskbar: the icon has to be put back.
-        m if m != 0 && m == TASKBAR_CREATED.load(std::sync::atomic::Ordering::Relaxed) => tray(hwnd, NIM_ADD),
+        m if m != 0 && m == TASKBAR_CREATED.load(std::sync::atomic::Ordering::Relaxed) => {
+            let done = tray(hwnd, NIM_ADD);
+            note(if done { "the taskbar started again: icon put back" } else { "the taskbar started again, but it refused the icon; trying again" });
+        }
         _ => return DefWindowProcW(hwnd, msg, w, l),
     }
     0
@@ -379,23 +435,30 @@ unsafe extern "system" fn pair_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
 
 // ── Start ─────────────────────────────────────────────────────────────────────
 
+/// Waits until no other icon holds the name, for at most this many seconds.
+unsafe fn only_one(seconds: u32) -> bool {
+    let name = wide("Local\\karst-tray");
+    for _ in 0..seconds * 10 {
+        let only = CreateMutexW(null(), 0, name.as_ptr());
+        if GetLastError() != ERROR_ALREADY_EXISTS {
+            ONLY_ONE.store(only as usize, std::sync::atomic::Ordering::Relaxed);
+            return true;
+        }
+        CloseHandle(only);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
+}
+
 pub fn main() {
     unsafe {
-        // One icon is enough: a second start does nothing.
-        let mut only = CreateMutexW(null(), 0, wide("Local\\karst-tray").as_ptr());
-        // After an update the old icon starts the new one and needs a moment to leave.
-        for _ in 0..20 {
-            if GetLastError() != ERROR_ALREADY_EXISTS {
-                break;
-            }
-            CloseHandle(only);
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            only = CreateMutexW(null(), 0, wide("Local\\karst-tray").as_ptr());
-        }
-        if GetLastError() == ERROR_ALREADY_EXISTS {
+        // Started by the icon of the version before, to take its place.
+        let replace = std::env::args().any(|a| a == "--replace");
+        // One icon is enough: a second start does nothing. An icon from before version
+        // 0.6.9 starts the new one itself and needs a moment to leave.
+        if !replace && !only_one(3) {
             return;
         }
-        ONLY_ONE.store(only as usize, std::sync::atomic::Ordering::Relaxed);
         *STARTED_AS.lock().unwrap() = own_file();
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance = GetModuleHandleW(null());
@@ -412,7 +475,25 @@ pub fn main() {
         register("KarstPair", Some(pair_proc));
         TASKBAR_CREATED.store(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), std::sync::atomic::Ordering::Relaxed);
         let hwnd = CreateWindowExW(0, wide("KarstTray").as_ptr(), wide("Karst").as_ptr(), WS_OVERLAPPED, 0, 0, 0, 0, null_mut(), null_mut(), instance, null());
-        tray(hwnd, NIM_ADD);
+        let shown = tray(hwnd, NIM_ADD);
+        note(match (replace, shown) {
+            (false, true) => "started",
+            (false, false) => "started, but the taskbar refused the icon; trying again",
+            (true, true) => "started in place of the icon before",
+            (true, false) => "started in place of the icon before, but the taskbar refused the icon",
+        });
+        if replace {
+            // The icon before stays if this one could not show itself.
+            if !shown {
+                return;
+            }
+            let others = dismiss_others(hwnd);
+            if !only_one(15) {
+                note(&format!("{others} other icon(s) did not leave: leaving myself"));
+                tray(hwnd, NIM_DELETE);
+                return;
+            }
+        }
         SetTimer(hwnd, TIMER, 20_000, None);
 
         // Without the service, this icon is what keeps Karst running.

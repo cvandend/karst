@@ -99,11 +99,14 @@ pub fn keep_carried() {
     }
 }
 
-/// The largest picture sent since this was last asked, in bytes.
+/// The largest picture sent since this was last asked: twice its bytes, plus one for a key
+/// frame, so that both fit in one number.
 static LARGEST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-pub fn largest() -> usize {
-    LARGEST.swap(0, Ordering::Relaxed)
+/// In bytes, and whether it was a key frame.
+pub fn largest() -> (usize, bool) {
+    let both = LARGEST.swap(0, Ordering::Relaxed);
+    (both / 2, both % 2 == 1)
 }
 
 /// Whether the built-in capture works on this computer: 0 not known yet, 1 yes, 2 no.
@@ -246,7 +249,7 @@ impl Stream {
                         let data_bits = data.len() as u64 * 8;
                         BUILT_IN.store(1, Ordering::Relaxed);
                         shared.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
-                        LARGEST.fetch_max(data.len(), Ordering::Relaxed);
+                        LARGEST.fetch_max(data.len() * 2 + key as usize, Ordering::Relaxed);
                         shared.frames.fetch_add(1, Ordering::Relaxed);
                         if key {
                             shared.key_frames.fetch_add(1, Ordering::Relaxed);

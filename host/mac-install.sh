@@ -1,7 +1,8 @@
 #!/bin/bash
 # Installs Karst on this Mac for the person who runs it: the app in ~/Applications, signed so
 # that macOS keeps its permissions from one build to the next, and started at every sign-in.
-# Run it from the host folder after `cargo build --release`. It needs no administrator.
+# Run it from the host folder after `cargo build --release`, or from an unpacked package, where
+# the two programs lie next to this script. It needs no administrator.
 # The first time, say where your Karst Relay is:  bash mac-install.sh wss://your-relay.example
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -12,7 +13,10 @@ AGENT="$HOME/Library/LaunchAgents/net.zorglub.karst.plist"
 KEYCHAIN="$DATA/signing.keychain-db"
 PASS_FILE="$DATA/signing.pass"
 NAME="Karst Local Signing"
-VERSION="$(./target/release/karstd version | awk '{print $2}')"
+BIN=target/release
+[ -x "$BIN/karstd" ] || BIN=.
+chmod +x "$BIN/karstd" "$BIN/karst"
+VERSION="$("$BIN/karstd" version | awk '{print $2}')"
 
 mkdir -p "$DATA/logs" "$HOME/Library/LaunchAgents"
 chmod 700 "$DATA"
@@ -56,9 +60,11 @@ fi
 launchctl bootout "gui/$(id -u)/net.zorglub.karst" 2>/dev/null || true
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/karstd "$APP/Contents/MacOS/karstd"
-cp target/release/karst "$APP/Contents/MacOS/karst"
-[ -f mac/Karst.icns ] && cp mac/Karst.icns "$APP/Contents/Resources/Karst.icns"
+cp "$BIN/karstd" "$APP/Contents/MacOS/karstd"
+cp "$BIN/karst" "$APP/Contents/MacOS/karst"
+for icon in mac/Karst.icns Karst.icns; do
+  if [ -f "$icon" ]; then cp "$icon" "$APP/Contents/Resources/Karst.icns"; break; fi
+done
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

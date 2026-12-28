@@ -1123,7 +1123,7 @@ async fn run(
                             let loss = estimate.as_ref().map(|e| e.loss() * 100.0).unwrap_or(0.0);
                             let largest = video::largest();
                             if often || trace.is_some() || busiest > 20 {
-                                log!("video: {} x {}, up to {} kbit/s, {} fps, connection about {est} kbit/s, {loss:.1} % lost, largest picture {} kB", info.width, info.height, busiest, info.fps, largest / 1000);
+                                log!("video: {} x {}, up to {} kbit/s, {} fps, connection about {est} kbit/s, {loss:.1} % lost, largest picture {} kB{}", info.width, info.height, busiest, info.fps, largest.0 / 1000, if largest.1 { " (a key frame)" } else { "" });
                                 log!("delay: at worst {} ms to make a picture, {} ms until it had left (a packet waited up to {} ms), {} ms to the phone and back, {} ms in the phone, {} ms for a tap to arrive", slowest.making, slowest.leaving, slowest.waiting, slowest.line, slowest.phone, slowest.tap);
                                 if let Some(parts) = delay::phone_parts() { log!("phone: at worst {parts}"); }
                             }
