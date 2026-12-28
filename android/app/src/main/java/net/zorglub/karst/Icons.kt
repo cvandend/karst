@@ -72,8 +72,13 @@ object KarstIcons {
     )
     val Lock = icon("Lock", "M6.5 11 H17.5 A1.5 1.5 0 0 1 19 12.5 V18.5 A1.5 1.5 0 0 1 17.5 20 H6.5 A1.5 1.5 0 0 1 5 18.5 V12.5 A1.5 1.5 0 0 1 6.5 11 Z", "M8.5 11 V8 A3.5 3.5 0 0 1 15.5 8 V11", "M12 14.5 V16.5")
     val Restart = icon("Restart", "M19 12 A7 7 0 1 1 16.5 6.6", "M16.8 3 V6.8 H13")
-    /** Three keys in a row, for Ctrl + Alt + Del. */
-    val Keys = icon("Keys", "M3.2 9 H7.4 V15 H3.2 Z M9.9 9 H14.1 V15 H9.9 Z M16.6 9 H20.8 V15 H16.6 Z")
+    /** Ctrl + Alt + Del opens Windows' security screen: a shield with a keyhole. */
+    val Keys = icon(
+        "Keys",
+        "M12 3 L19 5.8 V11.5 C19 16 16.2 19.4 12 21 C7.8 19.4 5 16 5 11.5 V5.8 Z",
+        "fill:M12 9 A1.7 1.7 0 1 1 12 12.4 A1.7 1.7 0 1 1 12 9 Z",
+        "M12 12 V15",
+    )
     val Copy = icon(
         "Copy",
         "M9 8 H18 A1.5 1.5 0 0 1 19.5 9.5 V19 A1.5 1.5 0 0 1 18 20.5 H9 A1.5 1.5 0 0 1 7.5 19 V9.5 A1.5 1.5 0 0 1 9 8 Z",
