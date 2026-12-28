@@ -82,7 +82,6 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | async-broadcast | 0.7.2 | Apache-2.0 |
 | async-channel | 2.5.0 | Apache-2.0 |
 | async-trait | 0.1.92 | Apache-2.0 |
-| autocfg | 1.5.2 | Apache-2.0 |
 | aws-lc-rs | 1.20.0 | ISC AND (Apache-2.0 OR ISC) |
 | aws-lc-sys | 0.48.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) |
 | base16ct | 0.2.0 | Apache-2.0 |
@@ -96,13 +95,10 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | bytecheck_derive | 0.8.3 | MIT |
 | byteorder | 1.5.1 | MIT |
 | bytes | 1.12.2 | MIT |
-| cc | 1.15.0 | Apache-2.0 |
 | ccm | 0.6.1 | Apache-2.0 |
 | cfg-if | 1.0.5 | Apache-2.0 |
-| cfg_aliases | 0.2.2 | MIT |
 | chacha20 | 0.10.2 | Apache-2.0 |
 | cipher | 0.5.3 | Apache-2.0 |
-| cmake | 0.1.58 | Apache-2.0 |
 | cmov | 0.5.4 | Apache-2.0 |
 | concurrent-queue | 2.5.0 | Apache-2.0 |
 | const-oid | 0.10.3 | Apache-2.0 |
@@ -129,7 +125,6 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | digest | 0.10.7 | Apache-2.0 |
 | digest | 0.11.3 | Apache-2.0 |
 | displaydoc | 0.2.7 | Apache-2.0 |
-| dunce | 1.0.5 | Apache-2.0 |
 | ecdsa | 0.16.9 | Apache-2.0 |
 | elliptic-curve | 0.13.8 | Apache-2.0 |
 | errno | 0.3.15 | Apache-2.0 |
@@ -137,7 +132,6 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | event-listener-strategy | 0.5.4 | Apache-2.0 |
 | fastrand | 2.5.0 | Apache-2.0 |
 | ff | 0.13.1 | Apache-2.0 |
-| find-msvc-tools | 0.1.18 | Apache-2.0 |
 | flate2 | 1.1.11 | Apache-2.0 |
 | form_urlencoded | 1.2.3 | Apache-2.0 |
 | futures | 0.3.34 | Apache-2.0 |
@@ -171,7 +165,6 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | idna_adapter | 1.2.2 | Apache-2.0 |
 | inout | 0.2.6 | Apache-2.0 |
 | itoa | 1.0.19 | Apache-2.0 |
-| jobserver | 0.1.36 | Apache-2.0 |
 | lazy_static | 1.5.1 | Apache-2.0 |
 | libc | 0.2.192 | Apache-2.0 |
 | litemap | 0.8.3 | Unicode-3.0 |
@@ -240,7 +233,6 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | rtc-stun | 0.21.5 | Apache-2.0 |
 | rtc-turn | 0.21.5 | Apache-2.0 |
 | rustc-hash | 2.1.5 | Apache-2.0 |
-| rustc_version | 0.4.1 | Apache-2.0 |
 | rusticata-macros | 4.1.0 | Apache-2.0 |
 | rustix | 1.1.7 | Apache-2.0 |
 | rustls | 0.23.49 | Apache-2.0 |
@@ -251,7 +243,6 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | sec1 | 0.7.3 | Apache-2.0 |
 | security-framework | 3.7.0 | Apache-2.0 |
 | security-framework-sys | 2.17.0 | Apache-2.0 |
-| semver | 1.0.28 | Apache-2.0 |
 | serde | 1.0.230 | Apache-2.0 |
 | serde_core | 1.0.230 | Apache-2.0 |
 | serde_derive | 1.0.230 | Apache-2.0 |
@@ -259,7 +250,6 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | sha1 | 0.10.7 | Apache-2.0 |
 | sha1 | 0.11.0 | Apache-2.0 |
 | sha2 | 0.10.9 | Apache-2.0 |
-| shlex | 2.0.1 | Apache-2.0 |
 | signal-hook-registry | 1.4.9 | Apache-2.0 |
 | signature | 2.2.0 | Apache-2.0 |
 | simd-adler32 | 0.3.10 | MIT |
@@ -302,7 +292,6 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | utf8_iter | 1.1.0 | Apache-2.0 |
 | utf_types | 1.0.0 | Apache-2.0 |
 | uuid | 1.30.0 | Apache-2.0 |
-| version_check | 0.9.5 | Apache-2.0 |
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 |
 | webrtc | 0.21.5 | Apache-2.0 |
 | winapi | 0.3.9 | Apache-2.0 |
@@ -1012,51 +1001,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-```
-
-Applies to: cfg_aliases 0.2.2
-
-```
-MIT License
-
-Copyright (c) 2020 Katharos Technology
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-```
-
-Applies to: cfg_aliases 0.2.2
-
-```
-# 3rd Party Notices
-
-The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::target_cfg!`] macro which is under the following license:
-
-[`tectonic_cfg_support::target_cfg!`]: https://github.com/tectonic-typesetting/tectonic/blob/f2439b936470ad27bdf92882064bc4702ee01899/cfg_support/src/lib.rs#L166
-
-    tectonic_cfg_support is licensed under the MIT License.
-
-    Permission is hereby granted, free of charge, to any person obtaining a copy
-    of this software and associated documentation files (the “Software”), to deal
-    in the Software without restriction, including without limitation the rights
-    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-    copies of the Software, and to permit persons to whom the Software is
-    furnished to do so, subject to the following conditions:
-
-    The above copyright notice and this permission notice shall be included in all
-    copies or substantial portions of the Software.
-
-    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-    SOFTWARE.
----
 ```
 
 Applies to: data-encoding 2.11.1
