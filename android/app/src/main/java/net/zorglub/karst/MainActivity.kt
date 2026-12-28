@@ -107,6 +107,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The volume keys set the volume of the computer's sound, also while nothing plays.
+        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         val store = Store(this)
         lock = Lock(this)
@@ -348,6 +350,7 @@ private fun SessionScreen(host: Host, store: Store, locked: Boolean, onExit: () 
     var blocked by remember { mutableStateOf(false) }
     var dark by remember { mutableStateOf(false) }
     var shareClipboard by remember { mutableStateOf(store.shareClipboard) }
+    var sound by remember { mutableStateOf(store.sound) }
     // The files belong to one connection, like the session itself.
     var transfers by remember { mutableStateOf<Transfers?>(null) }
     var gettingFiles by remember { mutableStateOf(false) }
@@ -466,6 +469,7 @@ private fun SessionScreen(host: Host, store: Store, locked: Boolean, onExit: () 
                             if (quality != "auto") view.setting { put("q", quality) }
                             if (hideWallpaper) view.setting { put("wall", true) }
                             if ("clip" in can) view.setting { put("clip", shareClipboard) }
+                            if ("sound" in can) view.setting { put("sound", sound) }
                         }
                         screen = it.optInt("w") to it.optInt("h")
                         val list = it.optJSONArray("modes")
@@ -635,7 +639,7 @@ private fun SessionScreen(host: Host, store: Store, locked: Boolean, onExit: () 
                 Row(Modifier.fillMaxWidth().background(Bar).padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                     BarButton(KarstIcons.Leave, "Disconnect", onExit)
                     BarButton(KarstIcons.Keyboard, "Keyboard") { view.showKeyboard() }
-                    BarButton(if (touch) KarstIcons.Touch else KarstIcons.Pointer, if (touch) "Touch mode. Switch to mouse mode" else "Mouse mode. Switch to touch mode") {
+                    BarButton(if (touch) KarstIcons.Touch else KarstIcons.Pointer, if (touch) "Touch mode. Switch to trackpad mode" else "Trackpad mode. Switch to touch mode") {
                         touch = !touch
                         store.touchMode = touch
                         view.touchMode = touch
@@ -744,7 +748,7 @@ private fun SessionScreen(host: Host, store: Store, locked: Boolean, onExit: () 
                         Text(if (screen.first > 0) "${screen.first} x ${screen.second}" else "", fontSize = 15.sp, color = StoneLight)
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Hide the wallpaper", fontSize = 17.sp, modifier = Modifier.weight(1f))
+                        Text("Hide wallpaper", fontSize = 17.sp, modifier = Modifier.weight(1f))
                         Switch(checked = hideWallpaper, onCheckedChange = {
                             hideWallpaper = it
                             store.hideWallpaper = it
@@ -755,7 +759,12 @@ private fun SessionScreen(host: Host, store: Store, locked: Boolean, onExit: () 
                     // the computer could not do it. They start off in every session.
                     if ("block" in can) SessionSwitch("Block its mouse and keyboard", blocked) { view.setting { put("block", it) } }
                     if ("dark" in can) SessionSwitch("Black out its screen", dark) { view.setting { put("dark", it) } }
-                    if ("clip" in can) SessionSwitch("Share the clipboard", shareClipboard) {
+                    if ("sound" in can) SessionSwitch("Remote audio", sound) {
+                        sound = it
+                        store.sound = it
+                        view.setting { put("sound", it) }
+                    }
+                    if ("clip" in can) SessionSwitch("Sync clipboard", shareClipboard) {
                         shareClipboard = it
                         store.shareClipboard = it
                         view.setting { put("clip", it) }

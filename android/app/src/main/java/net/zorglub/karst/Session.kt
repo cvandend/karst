@@ -1,6 +1,7 @@
 package net.zorglub.karst
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONArray
@@ -20,6 +21,7 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
+import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
 
 /** What libwebrtc needs once per app. */
@@ -43,11 +45,18 @@ object Rtc {
             // back to play smoothly, as for a film, and that is felt as a delay on every tap.
             .setFieldTrials(trials())
             .createInitializationOptions())
+        // The computer's sound is played like music: in stereo, at the media volume. The
+        // library's own choice is that of a phone call.
+        val sound = JavaAudioDeviceModule.builder(context.applicationContext)
+            .setUseStereoOutput(true)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .createAudioDeviceModule()
         PeerConnectionFactory.builder()
+            .setAudioDeviceModule(sound)
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, false, false))
             .createPeerConnectionFactory()
-            .also { factory = it }
+            .also { factory = it; sound.release() }
     }
 }
 
@@ -243,7 +252,12 @@ class Session(
         conn.setRemoteDescription(object : Sdp() {
             override fun onSetSuccess() {
                 conn.createAnswer(object : Sdp() {
-                    override fun onCreateSuccess(desc: SessionDescription) {
+                    override fun onCreateSuccess(made: SessionDescription) {
+                        // Sound is taken in stereo only when the answer says so.
+                        val stereo = made.description.lines().joinToString("\r\n") {
+                            if (it.startsWith("a=fmtp:") && "useinbandfec" in it && "stereo=1" !in it) "${it.trimEnd()};stereo=1" else it.trimEnd()
+                        }
+                        val desc = SessionDescription(made.type, stereo)
                         conn.setLocalDescription(object : Sdp() {
                             // The answer goes out once every address has been collected (see
                             // Observer.onIceGatheringChange), or after four seconds with what we have.

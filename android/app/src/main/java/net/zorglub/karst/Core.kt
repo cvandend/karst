@@ -183,6 +183,10 @@ class Store(context: Context) {
         set(v) = prefs.edit().putBoolean("hideWallpaper", v).apply()
 
     /** Text copied on the phone or on the computer is offered to the other one. */
+    var sound: Boolean
+        get() = prefs.getBoolean("sound", true)
+        set(v) = prefs.edit().putBoolean("sound", v).apply()
+
     var shareClipboard: Boolean
         get() = prefs.getBoolean("shareClipboard", true)
         set(v) = prefs.edit().putBoolean("shareClipboard", v).apply()

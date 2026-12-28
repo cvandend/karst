@@ -33,9 +33,9 @@ import androidx.fragment.app.FragmentActivity
 
 /** The picture qualities, in the words used wherever they can be chosen. */
 val Pictures = listOf(
-    Triple("auto", "Automatic", "Follows your connection."),
-    Triple("sharp", "Sharpest", "Always the full picture."),
-    Triple("fast", "Fastest", "A smaller picture that responds quickly."),
+    Triple("auto", "Auto", "Adjusts quality based on your connection."),
+    Triple("sharp", "Best quality", "Full resolution at all times."),
+    Triple("fast", "Fastest", "Lower resolution for lower lag."),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -49,6 +49,7 @@ fun SettingsScreen(store: Store, lock: Lock, activity: FragmentActivity, onLockC
     var quality by remember { mutableStateOf(store.quality) }
     var hideWallpaper by remember { mutableStateOf(store.hideWallpaper) }
     var shareClipboard by remember { mutableStateOf(store.shareClipboard) }
+    var sound by remember { mutableStateOf(store.sound) }
     var sharing by remember { mutableStateOf(false) }
     var shareNotice by remember { mutableStateOf<String?>(null) }
     val hasComputers = remember { store.hosts().isNotEmpty() }
@@ -109,8 +110,8 @@ fun SettingsScreen(store: Store, lock: Lock, activity: FragmentActivity, onLockC
                 }
 
                 SectionLabel("Pointer")
-                ChoiceRow("Mouse mode", "Your finger moves the pointer, like on a touchpad.", selected = !touch) { touch = false; store.touchMode = false }
-                ChoiceRow("Touch mode", "Your finger touches the computer directly.", selected = touch) { touch = true; store.touchMode = true }
+                ChoiceRow("Trackpad mode", "Drag to move the cursor, just like a laptop trackpad.", selected = !touch) { touch = false; store.touchMode = false }
+                ChoiceRow("Touch mode", "Tap directly where you want to click.", selected = touch) { touch = true; store.touchMode = true }
 
                 SectionLabel("Picture")
                 Pictures.forEach { (key, label, hint) ->
@@ -118,8 +119,9 @@ fun SettingsScreen(store: Store, lock: Lock, activity: FragmentActivity, onLockC
                 }
 
                 SectionLabel("Computer")
-                SwitchRow("Hide the wallpaper", "A plain background is quicker to send.", hideWallpaper) { hideWallpaper = it; store.hideWallpaper = it }
-                SwitchRow("Share the clipboard", "What you copy on one will be ready to paste on the other.", shareClipboard) { shareClipboard = it; store.shareClipboard = it }
+                SwitchRow("Hide wallpaper", "Uses a plain background to speed up the stream.", hideWallpaper) { hideWallpaper = it; store.hideWallpaper = it }
+                SwitchRow("Remote audio", "Streams host audio locally.", sound) { sound = it; store.sound = it }
+                SwitchRow("Sync clipboard", "Copy and paste seamlessly between devices.", shareClipboard) { shareClipboard = it; store.shareClipboard = it }
 
                 SectionLabel("About")
                 Text("Karst v$version", fontSize = 15.sp, color = StoneLight, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
