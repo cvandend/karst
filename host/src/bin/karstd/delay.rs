@@ -114,6 +114,9 @@ pub fn in_flight() -> f64 {
 pub fn reported(reports: &[PacketReport], line: Option<Duration>) {
     let mut all = ALL.lock().unwrap();
     for r in reports {
+        if crate::sound::mine(r.rtp_sequence_number, r.size as usize) {
+            continue;
+        }
         let Some(i) = all.sent.iter().position(|s| s.seq == r.rtp_sequence_number) else { continue };
         let gone: u64 = all.sent.iter().take(i + 1).map(|s| s.bits).sum();
         all.out -= gone;

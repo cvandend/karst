@@ -346,6 +346,166 @@ void karst_capture_stop(void *handle) {
     dispatch_sync(c->_queue, ^{ [c shutDown]; });
 }
 
+// ── Sound ───────────────────────────────────────────────────────────────────
+
+typedef void (*karst_sound_fn)(void *ctx, const int16_t *samples, int count);
+
+// What the Mac plays, read by a stream of its own beside the one for the picture, so sound can
+// be switched on and off without touching the picture. macOS 13 and later.
+API_AVAILABLE(macos(13.0))
+@interface KarstSound : NSObject <SCStreamOutput, SCStreamDelegate>
+@end
+
+API_AVAILABLE(macos(13.0))
+@implementation KarstSound {
+    @public
+    void *_ctx;
+    karst_sound_fn _heard;
+    karst_stop_fn _stop;
+    dispatch_queue_t _queue;
+    SCStream *_stream;
+    BOOL _ended;
+    NSMutableData *_out;
+}
+
+- (void)endWith:(NSString *)why {
+    if (_ended) return;
+    _ended = YES;
+    _stop(_ctx, why.UTF8String);
+}
+
+- (void)start {
+    [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO completionHandler:^(SCShareableContent *content, NSError *error) {
+        dispatch_async(self->_queue, ^{
+            if (self->_ended) return;
+            if (error || content.displays.count == 0) {
+                [self endWith:error.localizedDescription ?: @"no screen was found"];
+                return;
+            }
+            SCStreamConfiguration *c = [SCStreamConfiguration new];
+            c.capturesAudio = YES;
+            c.sampleRate = 48000;
+            c.channelCount = 2;
+            c.excludesCurrentProcessAudio = YES;
+            // A stream cannot be without a picture: this one is as small and slow as it gets,
+            // and nobody looks at it.
+            c.width = 2;
+            c.height = 2;
+            c.minimumFrameInterval = CMTimeMake(10, 1);
+            c.showsCursor = NO;
+            SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:content.displays.firstObject excludingWindows:@[]];
+            self->_stream = [[SCStream alloc] initWithFilter:filter configuration:c delegate:self];
+            NSError *e = nil;
+            if (![self->_stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:self->_queue error:&e]) {
+                [self endWith:e.localizedDescription ?: @"no sound output could be added"];
+                return;
+            }
+            [self->_stream startCaptureWithCompletionHandler:^(NSError *e2) {
+                if (e2) dispatch_async(self->_queue, ^{ [self endWith:e2.localizedDescription]; });
+            }];
+        });
+    }];
+}
+
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+    dispatch_async(_queue, ^{ [self endWith:error.localizedDescription ?: @"the capture stopped"]; });
+}
+
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
+    if (type != SCStreamOutputTypeAudio || _ended || !CMSampleBufferIsValid(sample)) return;
+    CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sample);
+    const AudioStreamBasicDescription *d = format ? CMAudioFormatDescriptionGetStreamBasicDescription(format) : NULL;
+    if (!d) return;
+    BOOL real = (d->mFormatFlags & kAudioFormatFlagIsFloat) != 0;
+    if (d->mFormatID != kAudioFormatLinearPCM || (int)d->mSampleRate != 48000 || d->mChannelsPerFrame < 1 || d->mBitsPerChannel != (real ? 32 : 16)) {
+        [self endWith:[NSString stringWithFormat:@"macOS gives the sound in a form Karst does not read (%d Hz, %d bits, %d channels)", (int)d->mSampleRate, (int)d->mBitsPerChannel, (int)d->mChannelsPerFrame]];
+        return;
+    }
+    size_t need = 0;
+    CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sample, &need, NULL, 0, NULL, NULL, 0, NULL);
+    if (need == 0) return;
+    AudioBufferList *list = malloc(need);
+    CMBlockBufferRef block = NULL;
+    if (CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sample, NULL, list, need, NULL, NULL, kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, &block) != noErr) {
+        free(list);
+        return;
+    }
+    // Left and right come each in a row of their own, or in turn in one row.
+    BOOL apart = (d->mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
+    int channels = (int)d->mChannelsPerFrame;
+    int width = real ? 4 : 2;
+    size_t frames = (size_t)CMSampleBufferGetNumSamples(sample);
+    BOOL fits = YES;
+    if (apart) {
+        if (list->mNumberBuffers < (UInt32)MIN(channels, 2)) fits = NO;
+        for (UInt32 i = 0; fits && i < list->mNumberBuffers; i++) {
+            if (!list->mBuffers[i].mData || list->mBuffers[i].mDataByteSize < frames * width) fits = NO;
+        }
+    } else if (list->mNumberBuffers < 1 || !list->mBuffers[0].mData || list->mBuffers[0].mDataByteSize < frames * width * channels) {
+        fits = NO;
+    }
+    if (fits && frames > 0) {
+        [_out setLength:frames * 2 * sizeof(int16_t)];
+        int16_t *out = (int16_t *)_out.mutableBytes;
+        for (int side = 0; side < 2; side++) {
+            // One channel only: both ears get it.
+            int from = side < channels ? side : 0;
+            const uint8_t *row = apart ? (const uint8_t *)list->mBuffers[from].mData : (const uint8_t *)list->mBuffers[0].mData + from * width;
+            size_t step = apart ? width : (size_t)width * channels;
+            for (size_t f = 0; f < frames; f++) {
+                const uint8_t *at = row + f * step;
+                if (real) {
+                    float v;
+                    memcpy(&v, at, 4);
+                    long n = lrintf(v * 32767.0f);
+                    out[f * 2 + side] = (int16_t)MAX(-32768, MIN(32767, n));
+                } else {
+                    memcpy(&out[f * 2 + side], at, 2);
+                }
+            }
+        }
+        _heard(_ctx, out, (int)(frames * 2));
+    }
+    if (block) CFRelease(block);
+    free(list);
+}
+
+- (void)shutDown {
+    _ended = YES;
+    SCStream *stream = _stream;
+    _stream = nil;
+    if (stream) [stream stopCaptureWithCompletionHandler:^(NSError *e) {}];
+}
+@end
+
+int karst_sound_available(void) {
+    if (@available(macOS 13.0, *)) return 1;
+    return 0;
+}
+
+// The samples come as 48 kHz, left and right in turn; count is the number of values.
+void *karst_sound_start(void *ctx, karst_sound_fn heard, karst_stop_fn stop) {
+    if (@available(macOS 13.0, *)) {
+        KarstSound *s = [KarstSound new];
+        s->_ctx = ctx;
+        s->_heard = heard;
+        s->_stop = stop;
+        s->_queue = dispatch_queue_create("karst.sound", DISPATCH_QUEUE_SERIAL);
+        s->_out = [NSMutableData dataWithCapacity:1 << 14];
+        [s start];
+        return (__bridge_retained void *)s;
+    }
+    return NULL;
+}
+
+// After this returns, neither of the two functions given at the start is called again.
+void karst_sound_stop(void *handle) {
+    if (@available(macOS 13.0, *)) {
+        KarstSound *s = (__bridge_transfer KarstSound *)handle;
+        dispatch_sync(s->_queue, ^{ [s shutDown]; });
+    }
+}
+
 // ── What macOS has allowed ──────────────────────────────────────────────────
 
 // Bit 1: the screen may be recorded. Bit 2: the mouse and keyboard may be used.

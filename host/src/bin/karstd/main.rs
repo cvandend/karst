@@ -24,6 +24,7 @@ mod line;
 mod screens;
 #[cfg_attr(target_os = "macos", path = "mac/service.rs")]
 mod service;
+mod sound;
 #[cfg_attr(target_os = "macos", path = "mac/support.rs")]
 mod support;
 #[cfg_attr(target_os = "macos", path = "mac/update.rs")]
@@ -53,7 +54,7 @@ use rtc::peer_connection::configuration::interceptor_registry::{configure_conges
 use webrtc::media_stream::track_local::TrackLocalEvent;
 use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::configuration::interceptor_registry::register_default_interceptors;
-use rtc::peer_connection::configuration::media_engine::{MediaEngine, MIME_TYPE_H264};
+use rtc::peer_connection::configuration::media_engine::{MediaEngine, MIME_TYPE_H264, MIME_TYPE_OPUS};
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
 use rtc::peer_connection::sdp::RTCSessionDescription;
 use rtc::peer_connection::transport::RTCIceServer;
@@ -67,7 +68,24 @@ use webrtc::peer_connection::{
     PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCIceGatheringState, RTCPeerConnectionState,
 };
 
+/// A crash that Rust knows nothing of, such as a read from memory that is not there, ends the
+/// program without a word. This writes down where it happened first.
+#[cfg(windows)]
+unsafe extern "system" fn crashed(info: *const windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS) -> i32 {
+    let record = (*info).ExceptionRecord;
+    let base = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) as usize;
+    let at = (*record).ExceptionAddress as usize;
+    let thread = std::thread::current();
+    log!("crashed: code {:#x} at {:#x} (program + {:#x}), thread {}", (*record).ExceptionCode, at, at.wrapping_sub(base), thread.name().unwrap_or("without a name"));
+    log!("{}", std::backtrace::Backtrace::force_capture());
+    0 // EXCEPTION_CONTINUE_SEARCH: Windows ends the program as it would have.
+}
+
 fn main() -> Result<()> {
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::SetUnhandledExceptionFilter(Some(crashed));
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Under the name karst-support this is Karst Support: help for one time, nothing installed.
     let name = std::env::current_exe().ok().and_then(|e| e.file_stem().map(|s| s.to_string_lossy().to_lowercase())).unwrap_or_default();
@@ -752,6 +770,18 @@ async fn session(ctx: &Arc<Ctx>, cid: &str, device_pub: &[u8], nc: &str, mut rx:
         RTCRtpCodecParameters { rtp_codec: codec.clone(), payload_type: PAYLOAD_TYPE, ..Default::default() },
         RtpCodecKind::Video,
     )?;
+    // Sound has a track of its own. Nothing is sent on it until the phone asks for sound.
+    let sound_codec = RTCRtpCodec {
+        mime_type: MIME_TYPE_OPUS.to_owned(),
+        clock_rate: sound::RATE,
+        channels: 2,
+        sdp_fmtp_line: sound::FMTP.to_owned(),
+        rtcp_feedback: vec![],
+    };
+    media_engine.register_codec(
+        RTCRtpCodecParameters { rtp_codec: sound_codec.clone(), payload_type: sound::PAYLOAD_TYPE, ..Default::default() },
+        RtpCodecKind::Audio,
+    )?;
     // With the built-in capture the phone reports on every packet, an estimator turns that
     // into what the connection carries, and the packets are let out at that pace.
     let mut registry = Registry::new();
@@ -792,6 +822,18 @@ async fn session(ctx: &Arc<Ctx>, cid: &str, device_pub: &[u8], nc: &str, mut rx:
             ..Default::default()
         }],
     )));
+    let sound_ssrc: u32 = rand::random();
+    let sound_track = Arc::new(TrackLocalStaticRTP::new(MediaStreamTrack::new(
+        "karst".into(),
+        "sound".into(),
+        "sound".into(),
+        RtpCodecKind::Audio,
+        vec![RTCRtpEncodingParameters {
+            rtp_coding_parameters: RTCRtpCodingParameters { ssrc: Some(sound_ssrc), ..Default::default() },
+            codec: sound_codec,
+            ..Default::default()
+        }],
+    )));
     let pc = PeerConnectionBuilder::new()
         .with_configuration(config)
         .with_media_engine(media_engine)
@@ -803,7 +845,7 @@ async fn session(ctx: &Arc<Ctx>, cid: &str, device_pub: &[u8], nc: &str, mut rx:
         .build()
         .await?;
     let pc = Arc::new(pc);
-    let result = run(ctx, cid, device_pub, nc, &mut rx, &mut ev_rx, &*pc, track, ssrc, servers, estimate).await;
+    let result = run(ctx, cid, device_pub, nc, &mut rx, &mut ev_rx, &*pc, track, ssrc, (sound_track, sound_ssrc), servers, estimate).await;
     let _ = pc.close().await;
     result
 }
@@ -819,10 +861,13 @@ async fn run(
     pc: &impl PeerConnection,
     track: Arc<TrackLocalStaticRTP>,
     ssrc: u32,
+    sound_track: (Arc<TrackLocalStaticRTP>, u32),
     servers: Value,
     estimate: Option<Arc<feedback::Estimate>>,
 ) -> Result<()> {
     pc.add_track(track.clone() as Arc<dyn TrackLocal>).await?;
+    pc.add_track(sound_track.0.clone() as Arc<dyn TrackLocal>).await?;
+    let mut sound: Option<sound::Sound> = None;
     // Files travel on a channel of their own, so a large one never holds the mouse up. It is
     // made first: a phone that knows of one channel only keeps the last it hears of.
     let files = tokio::spawn(files::serve(pc.create_data_channel("files", None).await?));
@@ -1006,6 +1051,16 @@ async fn run(
                     share = on;
                     if on { clip::watch(clip_tx.clone()); } else { clip::unwatch(); }
                 }
+                if let Some(on) = v["sound"].as_bool() {
+                    if on && sound::available() {
+                        if sound.is_none() {
+                            log!("sound: on");
+                            sound = Some(sound::start(sound_track.0.clone(), sound_track.1));
+                        }
+                    } else if sound.take().is_some() {
+                        log!("sound: off");
+                    }
+                }
                 if let Some(q) = v["q"].as_str() {
                     quality = video::Quality::from(q);
                     log!("video: quality set to {}", quality.name());
@@ -1123,6 +1178,7 @@ async fn run(
                     let mut can = if support::ON.load(Ordering::Relaxed) { vec!["clip", "files"] } else { vec!["block", "dark", "clip", "files"] };
                     if video::built_in() && win::AVAILABLE { can.push("win"); }
                     if guard::can_sas() { can.push("cad"); }
+                    if sound::available() { can.push("sound"); }
                     let _ = channel.send_text(&json!({ "t": "scr", "w": size.0.0, "h": size.0.1, "display": display, "modes": modes, "screens": screens::json(), "screen": screens::shown(), "can": can, "os": std::env::var("KARST_TEST_OS").unwrap_or_else(|_| std::env::consts::OS.to_string()), "mac": own_macs(), "net": network_id(), "relay": ctx.server, "noscreen": !size.2.0, "nokeys": !size.2.1 }).to_string()).await;
                 }
                 // The phone draws the pointer itself; it needs to know where it is and its shape.

@@ -158,6 +158,11 @@ impl<E: BandwidthEstimator> BandwidthEstimator for Published<E> {
         self.inner.on_reports(now, reports);
         crate::delay::reported(reports, self.inner.stats().round_trip_time);
         for r in reports {
+            // A train is the packets of one picture. A sound packet leaves on its own every
+            // 20 ms, and one counted in would stretch the train by the gap before it.
+            if crate::sound::mine(r.rtp_sequence_number, r.size as usize) {
+                continue;
+            }
             let Some(arrival) = r.arrival.filter(|_| r.arrived) else { continue };
             if self.train.last().is_some_and(|t| r.departure.saturating_duration_since(t.0) > TRAIN_GAP) {
                 self.close();

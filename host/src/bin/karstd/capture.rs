@@ -782,9 +782,22 @@ impl Drop for Encoder {
             if let Ok(shutdown) = self.transform.cast::<IMFShutdown>() {
                 let _ = shutdown.Shutdown();
             }
+            // The NVIDIA encoder still has work under way on a thread of Windows' own after
+            // it was shut down, and crashed there (0xc0000005 in RtlEnterCriticalSection) when
+            // it was let go of at once. So it is kept for a few seconds more.
+            let kept = Kept((self.transform.clone(), self.events.clone(), self.codec.clone(), self._manager.clone()));
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(3));
+                drop(kept);
+            });
         }
     }
 }
+
+/// An encoder's parts on their way to being let go of. Media Foundation's objects may be
+/// used from any thread.
+struct Kept(#[allow(dead_code)] (IMFTransform, IMFMediaEventGenerator, Option<ICodecAPI>, IMFDXGIDeviceManager));
+unsafe impl Send for Kept {}
 
 /// Whether the picture starts with its own SPS (NAL type 7), as a key frame must for a phone
 /// that joins or has lost the earlier ones.

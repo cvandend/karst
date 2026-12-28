@@ -1,6 +1,6 @@
 [package]
 name = "karst"
-version = "0.6.5"
+version = "0.6.8"
 license = "Apache-2.0"
 edition = "2021"
 
@@ -24,6 +24,7 @@ hex = "0.4"
 ureq = "3"
 qrcode = { version = "0.14", default-features = false }
 socket2 = "0.6"
+unsafe-libopus = "0.2"
 
 [build-dependencies]
 cc = "1"
@@ -42,6 +43,8 @@ windows-sys = { version = "0.59", features = [
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_DataExchange",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_Kernel",
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_Registry",
@@ -66,6 +69,7 @@ windows = { version = "0.58", features = [
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
+  "Win32_Media_Audio",
   "Win32_Media_MediaFoundation",
   "Win32_Security",
   "Win32_System_Com",
@@ -75,3 +79,6 @@ windows = { version = "0.58", features = [
 
 [profile.release]
 opt-level = 2
+# Names and lines for the report of a crash (see crashed in main.rs); they stay in a file of
+# their own next to the program.
+debug = "line-tables-only"

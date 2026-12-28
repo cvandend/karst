@@ -159,6 +159,9 @@ pub struct Stream {
     old: Option<ffmpeg::Stream>,
     shared: Arc<Shared>,
     restarts: u32,
+    /// When a capture that stopped for good is tried once more.
+    again: Option<Instant>,
+    again_said: String,
     // Steering.
     budget: u32,
     level: usize,
@@ -194,6 +197,8 @@ impl Stream {
             old: None,
             shared,
             restarts: 0,
+            again: None,
+            again_said: String::new(),
             budget: (START * 0.85) as u32,
             level: 0,
             settled: false,
@@ -397,6 +402,14 @@ impl Stream {
             old.check().await;
             return;
         }
+        if let Some(at) = self.again {
+            if Instant::now() >= at {
+                self.again = None;
+                self.settled = false;
+                self.start_own();
+            }
+            return;
+        }
         let mut ended = self.shared.stopped.lock().unwrap().take();
         // A capture that neither gives a picture nor gives up must not leave the phone in the dark.
         if ended.is_none() && self.own.is_some() && self.shared.frames.load(Ordering::Relaxed) == 0 && self.begun.elapsed() > Duration::from_secs(8) {
@@ -415,7 +428,17 @@ impl Stream {
         }
         if cfg!(target_os = "macos") {
             // A Mac has no second way to its screen: the person there has to allow the first.
-            log!("video: no picture ({why})");
+            if worked {
+                // Its screen comes and goes while a monitor wakes up or looks at another
+                // computer: the capture is tried again until the screen is back.
+                if self.again_said != why {
+                    log!("video: no picture ({why}), trying again every two seconds");
+                    self.again_said = why;
+                }
+                self.again = Some(Instant::now() + Duration::from_secs(2));
+            } else {
+                log!("video: no picture ({why})");
+            }
             return;
         }
         if !worked {
