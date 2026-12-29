@@ -129,24 +129,47 @@ object Crypto {
 }
 
 /** A paired computer. [relay] is the address of the Karst Relay it waits at. */
-data class Host(val id: String, val name: String, val pub: String, val relay: String = LEGACY_RELAY)
+/** [screen] is false for a computer that only passes services on (Karst on Linux, Home Assistant). */
+data class Host(val id: String, val name: String, val pub: String, val relay: String = LEGACY_RELAY, val screen: Boolean = true)
 
 class Store(context: Context) {
     private val prefs = context.getSharedPreferences("karst", Context.MODE_PRIVATE)
 
     fun hosts(): List<Host> {
         val arr = JSONArray(prefs.getString("hosts", "[]"))
-        return (0 until arr.length()).map { arr.getJSONObject(it) }.map { Host(it.getString("id"), it.getString("name"), it.getString("pub"), it.optString("relay").ifEmpty { LEGACY_RELAY }) }
+        return (0 until arr.length()).map { arr.getJSONObject(it) }.map { Host(it.getString("id"), it.getString("name"), it.getString("pub"), it.optString("relay").ifEmpty { LEGACY_RELAY }, it.optBoolean("screen", true)) }
     }
 
     private fun save(list: List<Host>) {
         val arr = JSONArray()
-        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("pub", it.pub).put("relay", it.relay)) }
+        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("pub", it.pub).put("relay", it.relay).put("screen", it.screen)) }
         prefs.edit().putString("hosts", arr.toString()).apply()
     }
 
     fun add(host: Host) = save(hosts().filter { it.id != host.id } + host)
-    fun remove(host: Host) = save(hosts().filter { it.id != host.id })
+    fun remove(host: Host) {
+        save(hosts().filter { it.id != host.id })
+        prefs.edit().remove("services.${host.id}").apply()
+    }
+
+    /** What a computer offers on its network, as it last said. */
+    fun services(hostId: String): List<Service> {
+        val arr = runCatching { JSONArray(prefs.getString("services.$hostId", "[]")) }.getOrDefault(JSONArray())
+        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.map { Service(it.optString("id"), it.optString("name"), it.optString("url")) }
+    }
+
+    fun setServices(hostId: String, list: List<Service>) {
+        if (list == services(hostId)) return
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("url", it.url)) }
+        prefs.edit().putString("services.$hostId", arr.toString()).apply()
+    }
+
+    /** A computer says with its services whether it has a screen to show. */
+    fun setScreen(hostId: String, screen: Boolean) {
+        val list = hosts()
+        if (list.any { it.id == hostId && it.screen != screen }) save(list.map { if (it.id == hostId) it.copy(screen = screen) else it })
+    }
 
     /** A computer says in every session which relay it waits at; the phone keeps up with it. */
     fun setRelay(hostId: String, relay: String) {
@@ -298,7 +321,7 @@ suspend fun pair(code: String): Host {
                             if (!MessageDigest.isEqual(expect, Crypto.unb64(d.optString("mac")))) {
                                 throw KarstException("The computer's answer could not be trusted.")
                             }
-                            return@withTimeout Host(hostId, d.optString("name", "Computer"), Crypto.b64(hostPub), relayAt)
+                            return@withTimeout Host(hostId, d.optString("name", "Computer"), Crypto.b64(hostPub), relayAt, d.optBoolean("screen", true))
                         }
                         throw KarstException("The computer didn't accept this code. Please make a new one and try again.")
                     }

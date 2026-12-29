@@ -118,7 +118,7 @@ object Share {
         val exp = System.currentTimeMillis() / 1000 + DAYS * 86400
         val hosts = JSONArray()
         store.hosts().forEach { h ->
-            hosts.put(JSONObject().put("id", h.id).put("name", h.name).put("pub", h.pub).put("relay", h.relay).put("macs", JSONArray(store.macs(h.id))).put("net", store.net(h.id)))
+            hosts.put(JSONObject().put("id", h.id).put("name", h.name).put("pub", h.pub).put("relay", h.relay).put("screen", h.screen).put("macs", JSONArray(store.macs(h.id))).put("net", store.net(h.id)))
         }
         val note = JSONObject().put("by", Crypto.b64(Crypto.publicKey())).put("name", name).put("exp", exp)
             .put("sig", Crypto.sign("karst1|vouch|$pub|$exp|$name"))
@@ -204,7 +204,7 @@ suspend fun joinShare(context: Context, code: String): List<Host> {
                         val store = Store(context)
                         val list = got.optJSONArray("hosts") ?: JSONArray()
                         val hosts = (0 until list.length()).map { list.getJSONObject(it) }.map { h ->
-                            val host = Host(h.getString("id"), h.getString("name"), h.getString("pub"), h.optString("relay").takeIf(::isRelay) ?: meetAt)
+                            val host = Host(h.getString("id"), h.getString("name"), h.getString("pub"), h.optString("relay").takeIf(::isRelay) ?: meetAt, h.optBoolean("screen", true))
                             // Only a computer whose key belongs to its name on the relay is taken.
                             if (Crypto.hostId(Crypto.unb64(host.pub)) != host.id) throw KarstException("Your other device's answer could not be trusted.")
                             store.add(host)

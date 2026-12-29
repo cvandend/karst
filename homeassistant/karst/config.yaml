@@ -1,0 +1,28 @@
+name: Karst
+version: "0.9.1"
+slug: karst
+description: Reach Home Assistant and other services on this network from the Karst app.
+url: https://github.com/cvandend/karst
+arch:
+  - aarch64
+  - amd64
+startup: services
+boot: auto
+# The host's own network: direct connections to devices on the LAN, and wake-on-LAN.
+host_network: true
+# The pairing page. It listens on the Supervisor's internal network only.
+ingress: true
+ingress_port: 47823
+panel_icon: mdi:lan-connect
+options:
+  relay: ""
+  name: Home Assistant
+  services:
+    - name: Home Assistant
+      url: http://127.0.0.1:8123
+schema:
+  relay: password
+  name: str
+  services:
+    - name: str
+      url: str

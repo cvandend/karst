@@ -3,6 +3,9 @@
 //!   karst pair [M]   make a one-time pairing code for a new phone, valid for M minutes (15)
 //!   karst devices    list the paired phones
 //!   karst unpair N   remove a paired phone
+//!   karst services                list what the paired devices may reach through this computer
+//!   karst services add NAME URL   add a service on this computer's network (http, https, ssh or tcp)
+//!   karst services remove N       remove one
 //!   karst display install DIR   add a virtual screen, for a computer whose monitor is off
 //!   karst display remove        take the virtual screen away again
 //!
@@ -31,29 +34,96 @@ fn cmd_pair(minutes: u64) -> Result<()> {
     Ok(())
 }
 
+/// The paired devices: from the karstd that runs, which may read its files when this person may not.
+fn devices() -> Result<(Vec<DeviceLine>, bool)> {
+    Ok(match through_karstd("devices") {
+        Some(reply) => (serde_json::from_str(&reply?)?, true),
+        None => (device_lines(&load_state()?), false),
+    })
+}
+
 fn cmd_devices() -> Result<()> {
-    let state = load_state()?;
-    if state.devices.is_empty() {
+    let (list, _) = devices()?;
+    if list.is_empty() {
         println!("No phone is paired yet.");
     }
-    for (i, d) in state.devices.iter().enumerate() {
-        match state.devices.iter().find(|x| !d.by.is_empty() && x.pubkey == d.by) {
-            Some(by) => println!("{}  {} (added by {})", i + 1, d.name, by.name),
-            None => println!("{}  {}", i + 1, d.name),
+    for (i, d) in list.iter().enumerate() {
+        match d.by.is_empty() {
+            false => println!("{}  {}  {} (added by {})", i + 1, d.name, d.day, d.by),
+            true => println!("{}  {}  {}", i + 1, d.name, d.day),
         }
     }
     Ok(())
 }
 
 fn cmd_unpair(n: usize) -> Result<()> {
-    let mut state = load_state()?;
-    if n == 0 || n > state.devices.len() {
+    let (list, running) = devices()?;
+    if n == 0 || n > list.len() {
         bail!("there is no device {n}");
     }
+    if running {
+        let reply = through_karstd(&format!("device-remove {}", list[n - 1].tag)).ok_or_else(|| anyhow!("karstd does not answer"))??;
+        let names: Vec<String> = serde_json::from_str(&reply)?;
+        println!("Removed {}. What it had open is ended.", names.join(", "));
+        return Ok(());
+    }
+    let mut state = load_state()?;
     let gone = forget(&mut state, n - 1);
     save_state(&state)?;
     let names: Vec<&str> = gone.iter().map(|d| d.name.as_str()).collect();
     println!("Removed {}. Restart karstd to end a session it may have open.", names.join(", "));
+    Ok(())
+}
+
+// ── Services ──────────────────────────────────────────────────────────────────
+// What on this computer's network the paired devices may reach through it. karstd reads the
+// list each time it is asked, so a change counts for the next connection.
+
+/// Asks the karstd that runs on this computer, which may write its list where this person may
+/// not. None when there is none to ask, or one from before it knew the question.
+fn through_karstd(request: &str) -> Option<Result<String>> {
+    // A Karst that keeps its files somewhere of its own (KARST_DATA) is not the installed one.
+    if std::env::var_os("KARST_DATA").is_some() {
+        return None;
+    }
+    match ask_karstd(request)? {
+        reply if reply == "error" => None,
+        reply => Some(match reply.strip_prefix("error ") {
+            Some(why) => Err(anyhow!("{why}")),
+            None => Ok(reply),
+        }),
+    }
+}
+
+fn cmd_services() -> Result<()> {
+    let services: Vec<Service> = match through_karstd("services") {
+        Some(reply) => serde_json::from_str(&reply?)?,
+        None => load_state()?.services,
+    };
+    if services.is_empty() {
+        println!("No services. Add one: karst services add \"Home Assistant\" http://192.168.1.10:8123");
+    }
+    for (i, s) in services.iter().enumerate() {
+        println!("{}  {}  {}", i + 1, s.name, s.url);
+    }
+    Ok(())
+}
+
+fn cmd_service_add(name: &str, url: &str) -> Result<()> {
+    let added: Service = match through_karstd(&format!("service-add {}", serde_json::json!({ "name": name, "url": url }))) {
+        Some(reply) => serde_json::from_str(&reply?)?,
+        None => service_add(name, url)?,
+    };
+    println!("Added {} ({}). Paired devices see it the next time they connect.", added.name, added.url);
+    Ok(())
+}
+
+fn cmd_service_drop(n: usize) -> Result<()> {
+    let gone: Service = match through_karstd(&format!("service-remove {n}")) {
+        Some(reply) => serde_json::from_str(&reply?)?,
+        None => service_remove(n)?,
+    };
+    println!("Removed {}.", gone.name);
     Ok(())
 }
 
@@ -391,6 +461,12 @@ fn main() -> Result<()> {
         Some("pair") => cmd_pair(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(PAIRING_MINUTES).clamp(1, 24 * 60)),
         Some("devices") => cmd_devices(),
         Some("unpair") => cmd_unpair(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0)),
+        Some("services") => match (args.get(1).map(String::as_str), args.get(2), args.get(3)) {
+            (None, _, _) => cmd_services(),
+            (Some("add"), Some(name), Some(url)) => cmd_service_add(name, url),
+            (Some("remove"), Some(n), None) => cmd_service_drop(n.parse().unwrap_or(0)),
+            _ => bail!("karst services | services add NAME URL | services remove N"),
+        },
         #[cfg(windows)]
         Some("display") => match (args.get(1).map(String::as_str), args.get(2)) {
             (Some("install"), Some(dir)) => cmd_display_install(dir),
@@ -406,6 +482,7 @@ fn main() -> Result<()> {
         _ => {
             println!("karst service install | service remove");
             println!("karst pair | devices | unpair N | display install DIR | display remove");
+            println!("karst services | services add NAME URL | services remove N");
             println!("karst relay [ADDRESS] | version | update | release keygen | release publish");
             Ok(())
         }

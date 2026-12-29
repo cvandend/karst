@@ -89,6 +89,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -98,6 +99,10 @@ internal val Bar = Color(0xFF18160F)
 private val KeyRow = Color(0xFFE9E4D6)
 internal val Accent = Color(0xFFE0D5B6)
 private val Rock = Color(0xFF964E2E)
+
+/** A computer is asked what it offers at most this often. */
+private const val ASK_AGAIN_MS = 60_000L
+private val servicesAsked = HashMap<String, Long>()
 
 /** How long a session stays open while Karst is behind another app. */
 private const val AWAY_LIMIT_MS = 5 * 60_000L
@@ -122,21 +127,26 @@ class MainActivity : FragmentActivity() {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, onPrimary = Color.Black, background = Stone, surface = Stone)) {
                 var hosts by remember { mutableStateOf(store.hosts()) }
                 var open by remember { mutableStateOf<Host?>(null) }
+                var page by remember { mutableStateOf<Pair<Host, Service>?>(null) }
                 var settings by remember { mutableStateOf(false) }
                 val host = open
+                val service = page
                 val locked = LockState.locked
                 // While Karst is locked only the lock is on screen. A session stays open behind
                 // it, out of sight and out of reach, so it is there again after the PIN.
                 if (host != null) {
                     SessionScreen(host, store, locked) { open = null }
+                } else if (service != null) {
+                    // A page of a service stays behind the lock too.
+                    ServiceScreen(service.first, service.second, store, locked) { page = null }
                 } else if (locked) {
                     // Nothing to keep.
                 } else if (settings) {
                     SettingsScreen(store, lock, this, onLockChanged = { secure() }) { settings = false }
                 } else {
                     Home(
-                        hosts, lock, onOpen = { open = it }, onSettings = { settings = true }, onLockChanged = { secure() },
-                        onAdd = { store.add(it); hosts = store.hosts() }, onRemove = { store.remove(it); hosts = store.hosts() },
+                        hosts, store, lock, onOpen = { open = it }, onService = { h, s -> if (s.web) page = h to s }, onSettings = { settings = true }, onLockChanged = { secure() },
+                        onAdd = { store.add(it); hosts = store.hosts() }, onRemove = { Forwards.closeHost(this, it.id); store.remove(it); hosts = store.hosts() },
                     )
                 }
                 if (locked) {
@@ -145,8 +155,10 @@ class MainActivity : FragmentActivity() {
                         onUnlocked = { LockState.locked = false },
                         onStartOver = {
                             lock.startOver()
+                            Forwards.closeAll(this)
                             hosts = store.hosts()
                             open = null
+                            page = null
                             settings = false
                             LockState.locked = false
                             secure()
@@ -181,15 +193,57 @@ class MainActivity : FragmentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Home(
-    hosts: List<Host>, lock: Lock, onOpen: (Host) -> Unit, onSettings: () -> Unit, onLockChanged: () -> Unit,
+    hosts: List<Host>, store: Store, lock: Lock, onOpen: (Host) -> Unit, onService: (Host, Service) -> Unit, onSettings: () -> Unit, onLockChanged: () -> Unit,
     onAdd: (Host) -> Unit, onRemove: (Host) -> Unit,
 ) {
+    val context = LocalContext.current
+    // What each computer offers on its network: as it last said, and asked again now.
+    var services by remember { mutableStateOf(hosts.associate { it.id to store.services(it.id) }) }
+    // The computers that have no screen to open: they only offer services.
+    var blind by remember { mutableStateOf(hosts.filter { !it.screen }.map { it.id }.toSet()) }
+    LaunchedEffect(hosts) {
+        services = hosts.associate { it.id to store.services(it.id) }
+        blind = hosts.filter { !it.screen }.map { it.id }.toSet()
+        for (host in hosts) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - (servicesAsked[host.id] ?: -ASK_AGAIN_MS) < ASK_AGAIN_MS) continue
+            servicesAsked[host.id] = now
+            fetchServices(context, host)?.let {
+                services = services + (host.id to it)
+                blind = store.hosts().filter { h -> !h.screen }.map { h -> h.id }.toSet()
+            }
+        }
+    }
+    // Pulling the list down asks every computer again, all at once.
+    val scope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
+    val refresh: () -> Unit = {
+        if (!refreshing) {
+            refreshing = true
+            scope.launch {
+                val asked = hosts.map { host ->
+                    servicesAsked[host.id] = SystemClock.elapsedRealtime()
+                    async(start = kotlinx.coroutines.CoroutineStart.DEFAULT) { host.id to fetchServices(context, host) }
+                }
+                for (answer in asked) {
+                    val (id, list) = answer.await()
+                    if (list != null) services = services + (id to list)
+                }
+                blind = store.hosts().filter { h -> !h.screen }.map { h -> h.id }.toSet()
+                refreshing = false
+            }
+        }
+    }
     // The lock is offered once, the first time Karst is opened.
     var offer by remember { mutableStateOf(!lock.offered && !lock.on) }
     var choosingPin by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     var scanned by remember { mutableStateOf("") }
     var removing by remember { mutableStateOf<Host?>(null) }
+    // The SSH or TCP service whose port on this phone is shown.
+    var forwarding by remember { mutableStateOf<Pair<Host, Service>?>(null) }
+    // Read here so that the list follows the ports that open and close.
+    val ports = Forwards.tick
     // Adding a computer starts with the camera. Going back from it leaves the sheet, where
     // the code can be typed or pasted instead.
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
@@ -197,6 +251,7 @@ private fun Home(
         adding = true
     }
     Box(Modifier.fillMaxSize().background(Stone).safeDrawingPadding()) {
+      androidx.compose.material3.pulltorefresh.PullToRefreshBox(isRefreshing = refreshing, onRefresh = refresh, modifier = Modifier.fillMaxSize()) {
         // The space at the bottom keeps the last computer clear of the button.
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 96.dp)) {
             Row(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -217,16 +272,31 @@ private fun Home(
             hosts.forEach { host ->
                 Surface(
                     color = Color(0xFF34312A), shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).clickable { onOpen(host) },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                 ) {
-                    Row(Modifier.padding(start = 18.dp, top = 6.dp, bottom = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(KarstIcons.Computer, null, tint = Accent, modifier = Modifier.size(28.dp))
-                        Text(host.name, color = Color.White, fontSize = 18.sp, modifier = Modifier.padding(start = 16.dp).weight(1f))
-                        IconButton(onClick = { removing = host }) { Icon(KarstIcons.Remove, "Remove ${host.name}", tint = StoneLight) }
+                    Column {
+                        val screen = host.id !in blind
+                        Row(Modifier.fillMaxWidth().clickable(enabled = screen) { onOpen(host) }.padding(start = 18.dp, top = 6.dp, bottom = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(if (screen) KarstIcons.Computer else KarstIcons.Gateway, null, tint = Accent, modifier = Modifier.size(28.dp))
+                            Text(host.name, color = Color.White, fontSize = 18.sp, modifier = Modifier.padding(start = 16.dp).weight(1f))
+                            IconButton(onClick = { removing = host }) { Icon(KarstIcons.Remove, "Remove ${host.name}", tint = StoneLight) }
+                        }
+                        // What this computer offers on its network, each opened with a tap.
+                        services[host.id].orEmpty().forEach { service ->
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF45413A)))
+                            val port = if (service.web || ports < 0) null else Forwards.find(host.id, service.id)?.port
+                            Row(Modifier.fillMaxWidth().clickable { if (service.web) onService(host, service) else forwarding = host to service }.padding(start = 21.dp, top = 14.dp, bottom = 14.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(if (service.web) KarstIcons.Web else KarstIcons.Terminal, null, tint = if (port != null) Accent else StoneLight, modifier = Modifier.size(22.dp))
+                                Text(service.name, color = Color.White, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 19.dp).weight(1f))
+                                // An open port says where it is.
+                                if (port != null) Text("127.0.0.1:$port", color = StoneLight, fontSize = 13.sp, maxLines = 1)
+                            }
+                        }
                     }
                 }
             }
         }
+      }
         ExtendedFloatingActionButton(
             onClick = {
                 scanner.launch(
@@ -242,6 +312,11 @@ private fun Home(
             containerColor = Accent, contentColor = Color.Black,
             modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
         )
+    }
+    forwarding?.let { (host, service) ->
+        ModalBottomSheet(onDismissRequest = { forwarding = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            ForwardSheet(host, service) { forwarding = null }
+        }
     }
     if (adding) {
         ModalBottomSheet(onDismissRequest = { adding = false }) {
@@ -263,6 +338,54 @@ private fun Home(
             confirmButton = { TextButton(onClick = { onRemove(host); removing = null }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
         )
+    }
+}
+
+/** The port on this phone for an SSH or TCP service: where it is, and how to use and close it. */
+@Composable
+private fun ForwardSheet(host: Host, service: Service, onClose: () -> Unit) {
+    val context = LocalContext.current
+    // The tap that opened this sheet is what opens the port.
+    val forward = remember { Forwards.open(context, host, service) }
+    val tick = Forwards.tick
+    var note by remember { mutableStateOf<String?>(null) }
+    Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 28.dp)) {
+        Text(service.name, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        Text(host.name, color = StoneLight, fontSize = 14.sp, modifier = Modifier.padding(top = 2.dp, bottom = 18.dp))
+        if (forward == null) {
+            Text("No local port available.", color = Color(0xFFFFB4A1), fontSize = 15.sp)
+            return@Column
+        }
+        val address = "127.0.0.1:${forward.port}"
+        Text("Local port", color = StoneLight, fontSize = 13.sp)
+        Text(address, color = Color.White, fontSize = 22.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, modifier = Modifier.padding(top = 2.dp))
+        val failed = tick >= 0 && forward.phase == TunnelKeeper.Phase.FAILED
+        Text(
+            when {
+                failed -> forward.problem ?: Tunnel.LOST
+                forward.phase == TunnelKeeper.Phase.CONNECTED -> "Connected. Stays active in background until stopped."
+                else -> "Connecting…"
+            },
+            color = if (failed) Color(0xFFFFB4A1) else StoneLight, fontSize = 14.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 10.dp),
+        )
+        note?.let { Text(it, color = StoneLight, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp)) }
+        Row(Modifier.fillMaxWidth().padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (service.ssh) {
+                Button(onClick = {
+                    val user = service.user?.let { "$it@" } ?: ""
+                    val view = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("ssh://$user$address")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    note = if (runCatching { context.startActivity(view) }.isSuccess) null else "No SSH client installed."
+                }) { Text("Open SSH client") }
+            }
+            OutlinedButton(onClick = {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Karst", address))
+                note = "Copied."
+            }) { Text("Copy") }
+            if (failed) OutlinedButton(onClick = { forward.retry() }) { Text("Retry") }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { Forwards.close(context, forward); onClose() }) { Text("Stop") }
+        }
     }
 }
 
@@ -469,7 +592,8 @@ private fun SessionScreen(host: Host, store: Store, locked: Boolean, onExit: () 
                         // Now and then the first try finds no way through and the second one does.
                         firstTries++
                         view.postDelayed({ if (!leaving) attempt++ }, 1000)
-                    } else if ((reason == Session.LOST || retries > 0) && retries < 10) {
+                    } else if ((reason == Session.LOST || retries > 0) && retries < 10 && reason?.endsWith(Session.UNPAIRED) != true) {
+                        // A computer that took this phone off its list is not asked again.
                         retries++
                         view.postDelayed({ if (!leaving) attempt++ }, 3000)
                     } else {

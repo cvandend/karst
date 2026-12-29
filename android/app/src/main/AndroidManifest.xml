@@ -11,10 +11,13 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- Plain http is allowed because a service on a home network rarely has anything else.
+         It travels inside the encrypted tunnel to the computer. -->
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="Karst"
+        android:usesCleartextTraffic="true"
         android:theme="@style/Theme.Karst">
         <activity
             android:name=".MainActivity"
@@ -26,6 +29,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".ForwardService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
         <service
             android:name=".KeepAlive"
             android:exported="false"

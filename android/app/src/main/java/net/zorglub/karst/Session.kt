@@ -82,6 +82,8 @@ class Session(
 
     companion object {
         const val LOST = "The connection was lost."
+        /** How the message ends when the computer has taken this phone off its list. */
+        const val UNPAIRED = " no longer knows this phone. Please remove it and pair again."
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -228,7 +230,8 @@ class Session(
                     "offer" -> onOffer(d)
                     "error" -> end(
                         when (d.optString("code")) {
-                            "unknown-device" -> "${host.name} no longer knows this phone. Please remove it and pair again."
+                            "unknown-device" -> host.name + UNPAIRED
+                            "no-screen" -> "${host.name} has no screen. It only offers services."
                             else -> "${host.name} couldn't start the session: ${d.optString("detail")}"
                         }
                     )

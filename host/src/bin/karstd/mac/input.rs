@@ -121,6 +121,15 @@ pub fn stay_awake() {
     unsafe { karst_awake() };
 }
 
+/// For a Mac that is used without its screen: it stays awake for the next two minutes, and the
+/// screen is left dark. Called again and again for as long as the use lasts.
+pub fn stay_awake_quietly() {
+    extern "C" {
+        fn karst_stay_up(seconds: std::ffi::c_int);
+    }
+    unsafe { karst_stay_up(120) };
+}
+
 /// The Mac's key for a key as Windows numbers it, which is what the phone sends.
 fn keycode(vk: i32) -> Option<i32> {
     const LETTERS: [i32; 26] = [0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6];

@@ -211,6 +211,11 @@ pub fn stay_awake() {
     unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
 }
 
+/// The same for a computer that is used without its screen: it stays awake, the monitor may sleep.
+pub fn stay_awake_quietly() {
+    unsafe { SetThreadExecutionState(ES_SYSTEM_REQUIRED) };
+}
+
 fn send(inputs: &[INPUT]) {
     attach();
     if !inputs.is_empty() {

@@ -147,4 +147,13 @@ object KarstIcons {
     /** Sorting: lines from long to short, and the way they run. */
     val Sort = icon("Sort", "M4 7 H13 M4 12 H10 M4 17 H7", "M17.5 6 V18 M14.5 15 L17.5 18 L20.5 15")
     val Close = icon("Close", "M6 6 L18 18 M18 6 L6 18")
+
+    /** A service on a computer's network: a globe. */
+    /** A computer without a screen: a box that passes services on. */
+    val Gateway = icon("Gateway", "M5 4.5 H19 A2 2 0 0 1 21 6.5 V9.5 A2 2 0 0 1 19 11.5 H5 A2 2 0 0 1 3 9.5 V6.5 A2 2 0 0 1 5 4.5 Z", "M5 12.5 H19 A2 2 0 0 1 21 14.5 V17.5 A2 2 0 0 1 19 19.5 H5 A2 2 0 0 1 3 17.5 V14.5 A2 2 0 0 1 5 12.5 Z", "M6.5 8 H7.5 M6.5 16 H7.5")
+
+    /** A service for an SSH client or another app: a prompt in a window. */
+    val Terminal = icon("Terminal", "M5 4.5 H19 A2 2 0 0 1 21 6.5 V17.5 A2 2 0 0 1 19 19.5 H5 A2 2 0 0 1 3 17.5 V6.5 A2 2 0 0 1 5 4.5 Z", "M7 9.5 L10 12 L7 14.5 M12.5 15 H16.5")
+
+    val Web = icon("Web", "M12 3.5 A8.5 8.5 0 1 1 12 20.5 A8.5 8.5 0 1 1 12 3.5 Z", "M3.5 12 H20.5", "M12 3.5 C8.6 7.2 8.6 16.8 12 20.5 C15.4 16.8 15.4 7.2 12 3.5")
 }

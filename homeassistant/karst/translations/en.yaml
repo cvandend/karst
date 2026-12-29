@@ -1,0 +1,10 @@
+configuration:
+  relay:
+    name: Relay
+    description: Karst Relay address. Relay key after "#".
+  name:
+    name: Name
+    description: Shown in the Karst app.
+  services:
+    name: Services
+    description: Reachable from paired devices, as seen from this machine. http://, https://, ssh:// or tcp://host:port.

@@ -9,12 +9,17 @@ client over WebRTC and takes mouse, keyboard, clipboard and file transfers back.
 through a small Cloudflare Worker that you deploy yourself. There are no accounts and no
 third-party servers in the media path.
 
+Beyond the screen, a host can act as a tunnel endpoint for services on its own network:
+internal HTTP(S) sites open in the app, and SSH or raw TCP services appear as a loopback port on
+the phone. See [Tunnels to internal services](#tunnels-to-internal-services).
+
 ## Components
 
 | Component | Path | Stack | Role |
 | --- | --- | --- | --- |
 | `karstd` | `host/` | Rust, Objective-C on macOS | Host daemon: capture, H.264 encode, input injection, file transfer |
 | `karst` | `host/` | Rust | CLI: pairing, relay address, service install, releases |
+| Linux host | `linux/`, `homeassistant/` | Rust (same `karstd`), Docker | Host without a screen: services only. Static binary, Home Assistant add-on |
 | `karst-tray` | `host/` | Rust, Win32 | Windows tray icon (macOS has a menu bar item inside `karstd`) |
 | Android app | `android/` | Kotlin, Jetpack Compose, libwebrtc | Client |
 | Web client | `web/` | Static HTML, CSS, JavaScript; WebRTC, WebCrypto | Client for desktop browsers |
@@ -29,8 +34,40 @@ third-party servers in the media path.
 - Windows: runs as a service, so the lock screen, the sign-in screen and UAC prompts are
   reachable; single-window mode; resolution switching; input blocking and screen blanking
 - Wake-on-LAN through another paired host on the same network
+- Services: HTTP and HTTPS services on the host's network, listed per host and opened in the
+  Android app through the host (allowlist on the host, nothing exposed to the internet); SSH and
+  raw TCP services as a loopback port on the phone
+- Fallback to TURN over TCP and TLS on port 443 where UDP is blocked
 - Signed self-update with automatic rollback
 - App lock with PIN or biometrics; a paired device can enrol further devices
+
+## Tunnels to internal services
+
+<img src="assets/screens/services.png" width="270" align="right" alt="Android app: hosts with their services">
+
+A host keeps an allowlist of services on its network. Paired devices see them under the host
+and reach them through it over the same end-to-end encrypted WebRTC path as a session. Nothing
+is exposed to the internet, no port is forwarded on the router, and the host only ever connects
+to the `host:port` of a listed entry.
+
+| URL | In the app |
+| --- | --- |
+| `http://host[:port][/path]`, `https://…` | Opens in a built-in browser. Requests to the service go through the host; DNS is resolved on the host, so internal names and split-DNS certificates work |
+| `ssh://[user@]host[:22]` | Opens a port on `127.0.0.1` on the phone. "Open SSH client" hands `ssh://[user@]127.0.0.1:port` to an installed SSH app. SFTP and `scp` work over the same port |
+| `tcp://host:port` | Same loopback port, for any other TCP protocol (RDP, VNC, a database) |
+
+A loopback port stays open in the background (foreground service with a notification) until
+it is stopped, and keeps the same number per service. It has no authentication of its own: the
+service behind it must authenticate, as SSH does.
+
+Services are managed on the host: "Services…" in the tray menu (Windows) or the menu bar
+(macOS), `karst services` in a terminal, or the `services` option of the Home Assistant add-on.
+A host does not need a screen for this: the Linux build and the Home Assistant add-on serve
+services only. Pull down on the app's home list to fetch changes.
+
+Setup is in [6. Services](#6-services-optional), the wire format in [Services](#services).
+
+<br clear="right">
 
 ## Requirements
 
@@ -95,6 +132,44 @@ Notes:
   which host IDs are online and the IP addresses of both peers.
 - If the host is offline, the client asks another paired host that reports the same network
   ID to send a Wake-on-LAN packet, then retries from step 2.
+
+### Services
+
+A host keeps an allowlist of services (`id`, `name`, `url`). The URL is `http://` or `https://`
+for a page, `ssh://[user@]host[:22]` or `tcp://host:port` for a plain TCP connection; for those
+nothing may follow the port, and the user of an `ssh` URL is only passed to the SSH client on
+the device. A paired device
+reaches them over a second peer connection that carries data channels only and runs beside a
+screen session.
+
+- Relay message `tunnel {pub, nc, sig("karst1|tunnel|<hostId>|<nc>")}`; the host answers with the
+  same signed `offer` as for a session. Up to 8 tunnels per host.
+- Host-created channel `svc`: `{t:"svcs", list:[{id,name,url}], screen}` on open; accepts `ls`,
+  `ping`, `bye`.
+- Device-created channels labelled `tcp` carry connections, one at a time per channel, and are
+  reused: `{t:"open", id}` → `{t:"ok"}` or `{t:"err", code}` (`unknown`, `unreachable`, `busy`);
+  binary messages are bytes (at most 16000 each); `{t:"eof"}` each way; `{t:"end"}` each way closes
+  the connection and frees the channel. Channels are never closed while the tunnel lasts.
+- Limits: 64 open connections per device, 256 channels per tunnel, 10 s connect timeout.
+
+The host only connects to the `host:port` of a listed service. In the Android app a local HTTP
+proxy (loopback, random port, random credentials) feeds a WebView; requests to a listed service go
+through the tunnel, a different port on a listed host is refused, anything else goes out
+directly from the phone.
+
+For an `ssh` or `tcp` service the app listens on `127.0.0.1` (port derived from host and service
+id, so it stays the same; a free one if taken) and forwards each accepted connection over one
+`tcp` channel. The listener lives in a foreground service until stopped, with its own tunnel
+that is re-established when it breaks. "Open SSH client" fires an `ssh://[user@]127.0.0.1:port`
+view intent. The port has no authentication of its own: any app on the phone can connect while
+it is open, so the service behind it must authenticate (as SSH does).
+
+### UDP blocked
+
+Before each connection the host sends one STUN binding request over UDP. Without an answer
+within a second it gathers relay candidates only, from the `turn:…?transport=tcp` and `turns:`
+URLs the relay hands out (ports 80, 443, 3478, 5349), with TLS verified against the WebPKI
+roots. `KARST_NO_UDP=1` forces this path for testing (`=tls` or `=tcp` to pick one).
 
 ## Setup
 
@@ -268,6 +343,57 @@ wake-on-LAN through another paired host. A file is written straight to disk wher
 single-window mode, passing hosts on to other devices, relays with `RELAY_KEY` (a browser cannot set the
 `Authorization` header on a WebSocket).
 
+### 6. Services (optional)
+
+```
+karst services add "Home Assistant" http://192.168.1.10:8123
+karst services
+karst services remove 1
+karst services add "NAS shell" ssh://admin@192.168.1.20
+karst services add "Remote Desktop" tcp://192.168.1.30:3389
+```
+
+The same list is in the tray menu (Windows) and the menu bar (macOS) under "Services…".
+"Paired devices…" there lists the paired devices and removes one (`karst devices`,
+`karst unpair N`); a removed device's session and tunnels are ended at once, and devices it
+vouched for go with it.
+Paired devices see the list the next time the app opens. The URL is resolved and connected
+from the host.
+
+### 7. Linux host and Home Assistant add-on (optional)
+
+On Linux `karstd` has no screen: it answers `hello` with `error no-screen` and serves
+services only. It builds as a static musl binary.
+
+```
+docker build -f linux/Dockerfile -t karst .                                               # image
+docker build -f linux/Dockerfile --target bin --output type=local,dest=out .              # binaries
+docker run -d --init --network host -v karst:/data karst
+```
+
+| Variable | |
+| --- | --- |
+| `KARST_DATA` | State directory (`/data/karst` in the image) |
+| `KARST_OPTIONS` | JSON file applied at start: `{"relay": "wss://…#key", "name": "…", "services": [{"name": "…", "url": "…"}]}`. `services` replaces the stored list |
+| `KARST_PAGE` | `address:port` of the pairing page (QR code, paired devices, services). Off when unset |
+| `KARST_PAGE_FROM` | The only source address the page answers |
+
+The pairing page has no authentication of its own; bind it where only the right people reach
+it. Without it: `docker exec <container> /usr/local/bin/karst pair`.
+
+Home Assistant add-on (`homeassistant/karst`): host network, pairing page through ingress
+(bound to `172.30.32.1`, answers `172.30.32.2` only), options `relay`, `name`, `services`.
+Until images are published, install it as a local add-on:
+
+1. Build the binaries for the machine's architecture and copy `karstd` and `karst` to
+   `homeassistant/karst/bin/<arch>/` (`aarch64` or `amd64`).
+2. Copy `homeassistant/karst` to `/addons/karst` on the Home Assistant machine.
+3. Reload the store, install "Karst", set the relay in the configuration, start it, open
+   the web UI and scan the code with the app.
+
+The default service is `http://127.0.0.1:8123`. With TLS on Home Assistant, use the name the
+certificate is for.
+
 ## CLI
 
 | Command | |
@@ -278,6 +404,9 @@ single-window mode, passing hosts on to other devices, relays with `RELAY_KEY` (
 | `karst relay [ADDRESS]` | Show or set the relay address |
 | `karst update` | Check for a release and install it |
 | `karst wake MAC` | Send a Wake-on-LAN packet |
+| `karst services` | List services |
+| `karst services add NAME URL` | Add a service (`http`, `https`, `ssh`, `tcp`) |
+| `karst services remove N` | Remove a service |
 | `karst service install \| remove` | Windows service |
 | `karst display install DIR \| remove` | Windows virtual display driver, for hosts without a monitor |
 | `karst release keygen \| pub \| make OUT \| publish` | Release signing and publishing |
@@ -330,6 +459,10 @@ job has no keystore and signs with the runner's debug key.
 ## Limitations
 
 - Android and web clients only; no iOS app yet
+- Services: Android app only; no downloads or file uploads in a page; no UDP; a sleeping host
+  is not woken for a service; cookies are per origin, not per host; no built-in terminal (an
+  SSH client app is needed)
+- Linux host: no self-update; `aarch64` and `amd64` builds are not published yet
 - One display per session
 - macOS host: no single-window mode, resolution switching, input blocking or screen blanking
 - The macOS app is not notarized

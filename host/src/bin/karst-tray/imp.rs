@@ -188,6 +188,8 @@ const M_PAIR: usize = 3;
 const M_AUTO: usize = 4;
 const M_EXIT: usize = 5;
 const M_UPDATE: usize = 6;
+const M_SERVICES: usize = 7;
+const M_DEVICES: usize = 8;
 
 unsafe fn menu(hwnd: HWND) {
     let on = running();
@@ -199,6 +201,8 @@ unsafe fn menu(hwnd: HWND) {
     add(MF_SEPARATOR, 0, "");
     add(MF_STRING, M_TOGGLE, if on { "Stop Karst" } else { "Start Karst" });
     add(MF_STRING, M_PAIR, "Pair a new phone…");
+    add(MF_STRING, M_DEVICES, "Paired devices…");
+    add(MF_STRING, M_SERVICES, "Services…");
     add(MF_SEPARATOR, 0, "");
     add(MF_STRING | if starts_with_windows() { MF_CHECKED } else { 0 }, M_AUTO, "Start with Windows");
     add(MF_STRING, M_UPDATE, "Check for updates");
@@ -216,6 +220,8 @@ unsafe fn menu(hwnd: HWND) {
         M_TOGGLE if on => stop(),
         M_TOGGLE => start(),
         M_PAIR => pair(),
+        M_SERVICES => services(),
+        M_DEVICES => devices(),
         M_AUTO => set_starts_with_windows(!starts_with_windows()),
         M_UPDATE => check_for_updates(),
         M_EXIT => {
@@ -433,6 +439,298 @@ unsafe extern "system" fn pair_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     0
 }
 
+// ── The services window ───────────────────────────────────────────────────────
+//
+// What the paired devices may reach through this computer: the list, and a line to add to
+// it. karstd keeps the list; this window only asks it.
+
+const C_LIST: i32 = 101;
+const C_REMOVE: i32 = 102;
+const C_NAME: i32 = 103;
+const C_URL: i32 = 104;
+const C_ADD: i32 = 105;
+
+/// The open services window, for the keys that move between its fields.
+static SERVICES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The list as the window shows it.
+static LISTED: Mutex<Vec<Service>> = Mutex::new(Vec::new());
+
+/// karstd's answer, or why there is none, in words for a message box.
+fn ask_services(request: &str) -> Result<String, String> {
+    match ask_karstd(request) {
+        None => Err("Karst is stopped.".into()),
+        Some(reply) if reply == "error" => Err("Karst update required.".into()),
+        Some(reply) => match reply.strip_prefix("error ") {
+            // karstd's reasons start small, as they do in the terminal.
+            Some(why) => {
+                let mut letters = why.chars();
+                Err(letters.next().map(|c| c.to_uppercase().collect::<String>() + letters.as_str() + ".").unwrap_or_default())
+            }
+            None => Ok(reply),
+        },
+    }
+}
+
+fn services() {
+    if !running() {
+        return message("Karst is stopped. Start it first.");
+    }
+    unsafe {
+        let class = wide("KarstServices");
+        let old = FindWindowW(class.as_ptr(), null());
+        if !old.is_null() {
+            fill(old);
+            SetForegroundWindow(old);
+            return;
+        }
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+        let hwnd = CreateWindowExW(0, class.as_ptr(), wide("Karst services").as_ptr(), style, CW_USEDEFAULT, CW_USEDEFAULT, 460, 440, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+        if hwnd.is_null() {
+            return;
+        }
+        let s = GetDpiForWindow(hwnd) as i32;
+        let px = |n: i32| n * s / 96;
+        let font = CreateFontW(-px(12), 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
+        let child = |class: &str, text: &str, style: u32, ex: u32, id: i32, x: i32, y: i32, w: i32, h: i32| {
+            let c = CreateWindowExW(ex, wide(class).as_ptr(), wide(text).as_ptr(), WS_CHILD | WS_VISIBLE | style, px(x), px(y), px(w), px(h), hwnd, id as isize as HMENU, GetModuleHandleW(null()), null());
+            SendMessageW(c, WM_SETFONT, font as WPARAM, 1);
+            c
+        };
+        let tab = WS_TABSTOP;
+        child("STATIC", "Reachable from paired devices through this computer.", 0, 0, 0, 16, 14, 408, 18);
+        child("LISTBOX", "", tab | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32, WS_EX_CLIENTEDGE, C_LIST, 16, 40, 408, 170);
+        child("BUTTON", "Remove", tab, 0, C_REMOVE, 334, 218, 90, 28);
+        child("STATIC", "Name", 0, 0, 0, 16, 266, 70, 18);
+        let name = child("EDIT", "", tab | ES_AUTOHSCROLL as u32, WS_EX_CLIENTEDGE, C_NAME, 90, 262, 334, 24);
+        child("STATIC", "Address", 0, 0, 0, 16, 298, 70, 18);
+        let url = child("EDIT", "", tab | ES_AUTOHSCROLL as u32, WS_EX_CLIENTEDGE, C_URL, 90, 294, 334, 24);
+        child("STATIC", "http://, https://, ssh:// or tcp://host:port", 0, 0, 0, 90, 322, 334, 18);
+        child("BUTTON", "Add", tab | BS_DEFPUSHBUTTON as u32, 0, C_ADD, 334, 350, 90, 28);
+        SendMessageW(name, 0x00C5 /* EM_LIMITTEXT */, 60, 0);
+        SendMessageW(url, 0x00C5 /* EM_LIMITTEXT */, 500, 0);
+        SendMessageW(name, windows_sys::Win32::UI::Controls::EM_SETCUEBANNER, 0, wide("Home Assistant").as_ptr() as LPARAM);
+        SendMessageW(url, windows_sys::Win32::UI::Controls::EM_SETCUEBANNER, 0, wide("http://192.168.1.10:8123").as_ptr() as LPARAM);
+        SetPropW(hwnd, wide("font").as_ptr(), font as HANDLE);
+        fill(hwnd);
+        let mut r = RECT { left: 0, top: 0, right: px(440), bottom: px(394) };
+        AdjustWindowRectEx(&mut r, style, 0, 0);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        // On top of everything: Windows does not let a menu icon bring its window to the front.
+        SetWindowPos(hwnd, HWND_TOPMOST, (GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2, w, h, 0);
+        SERVICES.store(hwnd as usize, std::sync::atomic::Ordering::Relaxed);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(name);
+    }
+}
+
+/// Reads the list from karstd and shows it.
+unsafe fn fill(hwnd: HWND) {
+    let list: Vec<Service> = ask_services("services").ok().and_then(|reply| serde_json::from_str(&reply).ok()).unwrap_or_default();
+    let shown = GetDlgItem(hwnd, C_LIST);
+    SendMessageW(shown, LB_RESETCONTENT, 0, 0);
+    for service in &list {
+        SendMessageW(shown, LB_ADDSTRING, 0, wide(&format!("{}  —  {}", service.name, service.url)).as_ptr() as LPARAM);
+    }
+    windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(GetDlgItem(hwnd, C_REMOVE), 0);
+    *LISTED.lock().unwrap() = list;
+}
+
+unsafe fn typed(hwnd: HWND, id: i32) -> String {
+    let field = GetDlgItem(hwnd, id);
+    let mut buf = vec![0u16; GetWindowTextLengthW(field) as usize + 1];
+    let n = GetWindowTextW(field, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
+    String::from_utf16_lossy(&buf[..n]).trim().to_string()
+}
+
+unsafe fn problem(hwnd: HWND, text: &str) {
+    MessageBoxW(hwnd, wide(text).as_ptr(), wide("Karst").as_ptr(), MB_OK | MB_ICONWARNING);
+}
+
+unsafe fn add_service(hwnd: HWND) {
+    let (name, url) = (typed(hwnd, C_NAME), typed(hwnd, C_URL));
+    if name.is_empty() || url.is_empty() {
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(GetDlgItem(hwnd, if name.is_empty() { C_NAME } else { C_URL }));
+        return;
+    }
+    match ask_services(&format!("service-add {}", serde_json::json!({ "name": name, "url": url }))) {
+        Ok(_) => {
+            SetWindowTextW(GetDlgItem(hwnd, C_NAME), wide("").as_ptr());
+            SetWindowTextW(GetDlgItem(hwnd, C_URL), wide("").as_ptr());
+            fill(hwnd);
+            windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(GetDlgItem(hwnd, C_NAME));
+        }
+        Err(why) => problem(hwnd, &why),
+    }
+}
+
+unsafe fn remove_service(hwnd: HWND) {
+    let at = SendMessageW(GetDlgItem(hwnd, C_LIST), LB_GETCURSEL, 0, 0);
+    let Some(service) = usize::try_from(at).ok().and_then(|i| LISTED.lock().unwrap().get(i).cloned()) else { return };
+    if MessageBoxW(hwnd, wide(&format!("Remove {}?", service.name)).as_ptr(), wide("Karst").as_ptr(), MB_YESNO | MB_ICONQUESTION) != IDYES {
+        return;
+    }
+    // The list may have changed since it was shown: the place is looked up again by id.
+    let now: Vec<Service> = ask_services("services").ok().and_then(|reply| serde_json::from_str(&reply).ok()).unwrap_or_default();
+    match now.iter().position(|s| s.id == service.id) {
+        Some(i) => {
+            if let Err(why) = ask_services(&format!("service-remove {}", i + 1)) {
+                problem(hwnd, &why);
+            }
+        }
+        None => {}
+    }
+    fill(hwnd);
+}
+
+unsafe extern "system" fn services_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let (id, what) = ((w & 0xFFFF) as i32, ((w >> 16) & 0xFFFF) as u32);
+            match id {
+                // Enter adds, Esc closes.
+                C_ADD | 1 => add_service(hwnd),
+                2 => {
+                    DestroyWindow(hwnd);
+                }
+                C_REMOVE => remove_service(hwnd),
+                C_LIST if what == LBN_SELCHANGE => {
+                    let picked = SendMessageW(GetDlgItem(hwnd, C_LIST), LB_GETCURSEL, 0, 0) >= 0;
+                    windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(GetDlgItem(hwnd, C_REMOVE), picked as i32);
+                }
+                _ => {}
+            }
+        }
+        // The words on the window keep its colour behind them.
+        WM_CTLCOLORSTATIC => {
+            SetBkMode(w as HDC, 1 /* TRANSPARENT */);
+            return GetSysColorBrush(COLOR_BTNFACE) as LRESULT;
+        }
+        WM_DESTROY => {
+            SERVICES.store(0, std::sync::atomic::Ordering::Relaxed);
+            let font = RemovePropW(hwnd, wide("font").as_ptr());
+            if !font.is_null() {
+                DeleteObject(font as HGDIOBJ);
+            }
+        }
+        _ => return DefWindowProcW(hwnd, msg, w, l),
+    }
+    0
+}
+
+// ── The paired devices window ─────────────────────────────────────────────────
+//
+// Who may connect to this computer, and a button to take that away from one of them.
+
+/// The open devices window, for the keys that move between its fields.
+static DEVICES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The list as the window shows it.
+static PAIRED: Mutex<Vec<DeviceLine>> = Mutex::new(Vec::new());
+
+fn devices() {
+    if !running() {
+        return message("Karst is stopped. Start it first.");
+    }
+    unsafe {
+        let class = wide("KarstDevices");
+        let old = FindWindowW(class.as_ptr(), null());
+        if !old.is_null() {
+            fill_devices(old);
+            SetForegroundWindow(old);
+            return;
+        }
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+        let hwnd = CreateWindowExW(0, class.as_ptr(), wide("Karst paired devices").as_ptr(), style, CW_USEDEFAULT, CW_USEDEFAULT, 460, 340, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+        if hwnd.is_null() {
+            return;
+        }
+        let s = GetDpiForWindow(hwnd) as i32;
+        let px = |n: i32| n * s / 96;
+        let font = CreateFontW(-px(12), 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
+        let child = |class: &str, text: &str, style: u32, ex: u32, id: i32, x: i32, y: i32, w: i32, h: i32| {
+            let c = CreateWindowExW(ex, wide(class).as_ptr(), wide(text).as_ptr(), WS_CHILD | WS_VISIBLE | style, px(x), px(y), px(w), px(h), hwnd, id as isize as HMENU, GetModuleHandleW(null()), null());
+            SendMessageW(c, WM_SETFONT, font as WPARAM, 1);
+            c
+        };
+        child("STATIC", "Allowed to connect to this computer.", 0, 0, 0, 16, 14, 408, 18);
+        let list = child("LISTBOX", "", WS_TABSTOP | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32, WS_EX_CLIENTEDGE, C_LIST, 16, 40, 408, 200);
+        child("BUTTON", "Remove", WS_TABSTOP, 0, C_REMOVE, 334, 250, 90, 28);
+        SetPropW(hwnd, wide("font").as_ptr(), font as HANDLE);
+        fill_devices(hwnd);
+        let mut r = RECT { left: 0, top: 0, right: px(440), bottom: px(294) };
+        AdjustWindowRectEx(&mut r, style, 0, 0);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        SetWindowPos(hwnd, HWND_TOPMOST, (GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2, w, h, 0);
+        DEVICES.store(hwnd as usize, std::sync::atomic::Ordering::Relaxed);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(list);
+    }
+}
+
+fn paired() -> Vec<DeviceLine> {
+    ask_services("devices").ok().and_then(|reply| serde_json::from_str(&reply).ok()).unwrap_or_default()
+}
+
+unsafe fn fill_devices(hwnd: HWND) {
+    let list = paired();
+    let shown = GetDlgItem(hwnd, C_LIST);
+    SendMessageW(shown, LB_RESETCONTENT, 0, 0);
+    for d in &list {
+        let by = if d.by.is_empty() { String::new() } else { format!(", added by {}", d.by) };
+        SendMessageW(shown, LB_ADDSTRING, 0, wide(&format!("{}  —  paired {}{by}", d.name, d.day)).as_ptr() as LPARAM);
+    }
+    windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(GetDlgItem(hwnd, C_REMOVE), 0);
+    *PAIRED.lock().unwrap() = list;
+}
+
+unsafe fn remove_device(hwnd: HWND) {
+    let at = SendMessageW(GetDlgItem(hwnd, C_LIST), LB_GETCURSEL, 0, 0);
+    let Some(device) = usize::try_from(at).ok().and_then(|i| PAIRED.lock().unwrap().get(i).cloned()) else { return };
+    // The devices it passed this computer on to go with it.
+    let with: Vec<String> = PAIRED.lock().unwrap().iter().filter(|d| d.by == device.name && d.tag != device.tag).map(|d| d.name.clone()).collect();
+    let question = if with.is_empty() { format!("Remove {}?", device.name) } else { format!("Remove {}?\nAlso removes: {}.", device.name, with.join(", ")) };
+    if MessageBoxW(hwnd, wide(&question).as_ptr(), wide("Karst").as_ptr(), MB_YESNO | MB_ICONQUESTION) != IDYES {
+        return;
+    }
+    if let Err(why) = ask_services(&format!("device-remove {}", device.tag)) {
+        problem(hwnd, &why);
+    }
+    fill_devices(hwnd);
+}
+
+unsafe extern "system" fn devices_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let (id, what) = ((w & 0xFFFF) as i32, ((w >> 16) & 0xFFFF) as u32);
+            match id {
+                2 => {
+                    DestroyWindow(hwnd);
+                }
+                C_REMOVE => remove_device(hwnd),
+                C_LIST if what == LBN_SELCHANGE => {
+                    let picked = SendMessageW(GetDlgItem(hwnd, C_LIST), LB_GETCURSEL, 0, 0) >= 0;
+                    windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(GetDlgItem(hwnd, C_REMOVE), picked as i32);
+                }
+                _ => {}
+            }
+        }
+        WM_CTLCOLORSTATIC => {
+            SetBkMode(w as HDC, 1 /* TRANSPARENT */);
+            return GetSysColorBrush(COLOR_BTNFACE) as LRESULT;
+        }
+        WM_DESTROY => {
+            DEVICES.store(0, std::sync::atomic::Ordering::Relaxed);
+            let font = RemovePropW(hwnd, wide("font").as_ptr());
+            if !font.is_null() {
+                DeleteObject(font as HGDIOBJ);
+            }
+        }
+        _ => return DefWindowProcW(hwnd, msg, w, l),
+    }
+    0
+}
+
 // ── Start ─────────────────────────────────────────────────────────────────────
 
 /// Waits until no other icon holds the name, for at most this many seconds.
@@ -473,6 +771,20 @@ pub fn main() {
         };
         register("KarstTray", Some(tray_proc));
         register("KarstPair", Some(pair_proc));
+        {
+            for (name, proc) in [("KarstServices", services_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT), ("KarstDevices", devices_proc)] {
+                let mut class: WNDCLASSW = zeroed();
+                class.lpfnWndProc = Some(proc);
+                class.hInstance = instance;
+                class.lpszClassName = wide(name).leak().as_ptr();
+                class.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+                class.hIcon = load_icon(GetSystemMetrics(SM_CXICON));
+                class.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+                RegisterClassW(&class);
+            }
+            let wanted = windows_sys::Win32::UI::Controls::INITCOMMONCONTROLSEX { dwSize: size_of::<windows_sys::Win32::UI::Controls::INITCOMMONCONTROLSEX>() as u32, dwICC: windows_sys::Win32::UI::Controls::ICC_STANDARD_CLASSES };
+            windows_sys::Win32::UI::Controls::InitCommonControlsEx(&wanted);
+        }
         TASKBAR_CREATED.store(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), std::sync::atomic::Ordering::Relaxed);
         let hwnd = CreateWindowExW(0, wide("KarstTray").as_ptr(), wide("Karst").as_ptr(), WS_OVERLAPPED, 0, 0, 0, 0, null_mut(), null_mut(), instance, null());
         let shown = tray(hwnd, NIM_ADD);
@@ -510,8 +822,23 @@ pub fn main() {
         if std::env::args().any(|a| a == "--pair") {
             pair();
         }
+        if std::env::args().any(|a| a == "--services") {
+            services();
+        }
+        if std::env::args().any(|a| a == "--devices") {
+            devices();
+        }
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            // Tab, Enter and Esc in the services and devices windows.
+            let services = SERVICES.load(std::sync::atomic::Ordering::Relaxed) as HWND;
+            if !services.is_null() && IsDialogMessageW(services, &msg) != 0 {
+                continue;
+            }
+            let devices = DEVICES.load(std::sync::atomic::Ordering::Relaxed) as HWND;
+            if !devices.is_null() && IsDialogMessageW(devices, &msg) != 0 {
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

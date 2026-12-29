@@ -1,35 +1,75 @@
 //! karstd: shows this computer's screen to a paired phone and takes its mouse and keyboard.
+#![cfg_attr(target_os = "linux", allow(unused_imports, dead_code))]
 
 // What differs between Windows and the Mac sits behind the same names: the Windows parts
 // beside this file, the Mac's in the folder mac.
+#[cfg(not(target_os = "linux"))]
 #[cfg_attr(target_os = "macos", path = "mac/capture.rs")]
 mod capture;
+#[cfg(not(target_os = "linux"))]
 #[cfg_attr(target_os = "macos", path = "mac/clip.rs")]
 mod clip;
+#[cfg(not(target_os = "linux"))]
 mod delay;
+#[cfg(not(target_os = "linux"))]
 #[cfg_attr(target_os = "macos", path = "mac/desk.rs")]
 mod desk;
+#[cfg(not(target_os = "linux"))]
 mod feedback;
+#[cfg(not(target_os = "linux"))]
 mod ffmpeg;
+#[cfg(not(target_os = "linux"))]
 mod files;
+#[cfg(not(target_os = "linux"))]
 #[cfg_attr(target_os = "macos", path = "mac/files_os.rs")]
 #[cfg_attr(windows, path = "files_win.rs")]
 mod files_os;
+#[cfg(not(target_os = "linux"))]
 #[cfg_attr(target_os = "macos", path = "mac/guard.rs")]
 mod guard;
+#[cfg(not(target_os = "linux"))]
 #[cfg_attr(target_os = "macos", path = "mac/input.rs")]
 mod input;
+#[cfg(not(target_os = "linux"))]
 mod line;
+#[cfg(not(target_os = "linux"))]
 #[cfg_attr(target_os = "macos", path = "mac/screens.rs")]
 mod screens;
+#[cfg(not(target_os = "linux"))]
 #[cfg_attr(target_os = "macos", path = "mac/service.rs")]
 mod service;
+#[cfg(not(target_os = "linux"))]
 mod sound;
+#[cfg(not(target_os = "linux"))]
 #[cfg_attr(target_os = "macos", path = "mac/support.rs")]
 mod support;
+#[cfg(not(target_os = "linux"))]
 #[cfg_attr(target_os = "macos", path = "mac/update.rs")]
 mod update;
+#[cfg(not(target_os = "linux"))]
+mod session;
+mod tunnel;
+#[cfg(target_os = "linux")]
+mod gate;
+#[cfg(not(target_os = "linux"))]
+use session::session;
+
+/// Linux has Karst without a screen: it only passes the services of its network on (the
+/// Home Assistant add-on). What the rest of this file asks of the screen's parts is nothing there.
+#[cfg(target_os = "linux")]
+mod input {
+    pub fn stay_up(_seconds: i32) {}
+    pub fn stay_awake_quietly() {}
+}
+#[cfg(target_os = "linux")]
+mod update {
+    pub const ONLINE: &str = "";
+    pub const NOW: &str = "";
+    pub fn signal(_name: &str, _on: bool) {}
+}
+#[cfg(not(target_os = "linux"))]
 mod video;
+#[cfg(not(target_os = "linux"))]
 #[cfg_attr(target_os = "macos", path = "mac/win.rs")]
 mod win;
 
@@ -81,6 +121,20 @@ unsafe extern "system" fn crashed(info: *const windows_sys::Win32::System::Diagn
     0 // EXCEPTION_CONTINUE_SEARCH: Windows ends the program as it would have.
 }
 
+/// Without a screen there is only the waiting for devices that want a service.
+#[cfg(target_os = "linux")]
+fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("version") {
+        println!("karstd {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    // Two parts of Karst bring TLS along; this settles which arithmetic both use.
+    let _ = rtc::turn::tls::rustls::crypto::aws_lc_rs::default_provider().install_default();
+    gate::apply_options();
+    tokio::runtime::Runtime::new()?.block_on(serve())
+}
+
+#[cfg(not(target_os = "linux"))]
 fn main() -> Result<()> {
     #[cfg(windows)]
     unsafe {
@@ -125,7 +179,7 @@ fn main() -> Result<()> {
     {
         // macOS wants the first thread for itself; karstd does its work on the others.
         extern "C" {
-            fn karst_run_main(version: *const std::ffi::c_char, log: *const std::ffi::c_char, pair: extern "C" fn(*mut std::ffi::c_char, std::ffi::c_int) -> std::ffi::c_int, check: extern "C" fn(*mut std::ffi::c_char, std::ffi::c_int) -> std::ffi::c_int, tray: std::ffi::c_int);
+            fn karst_run_main(version: *const std::ffi::c_char, log: *const std::ffi::c_char, pair: extern "C" fn(*mut std::ffi::c_char, std::ffi::c_int) -> std::ffi::c_int, check: extern "C" fn(*mut std::ffi::c_char, std::ffi::c_int) -> std::ffi::c_int, ask: extern "C" fn(*const std::ffi::c_char, *mut std::ffi::c_char, std::ffi::c_int) -> std::ffi::c_int, tray: std::ffi::c_int);
         }
         if karst::at_sign_in() {
             wait_for_sign_in_screen();
@@ -153,6 +207,15 @@ fn main() -> Result<()> {
             }
             give(&text, out, size)
         }
+        // "Services…" and "Paired devices…" in the menu bar: the lists, and adding to and
+        // removing from them. Nothing else can be asked this way.
+        extern "C" fn ask(request: *const std::ffi::c_char, out: *mut std::ffi::c_char, size: std::ffi::c_int) -> std::ffi::c_int {
+            let request = unsafe { std::ffi::CStr::from_ptr(request) }.to_string_lossy();
+            if !["services", "devices"].contains(&request.as_ref()) && !["service-add ", "service-remove ", "device-remove "].iter().any(|p| request.starts_with(p)) {
+                return 0;
+            }
+            give(&local_answer(&request), out, size)
+        }
         std::thread::spawn(|| {
             let result = tokio::runtime::Runtime::new().map_err(anyhow::Error::from).and_then(|r| r.block_on(serve()));
             if let Err(e) = result {
@@ -162,11 +225,12 @@ fn main() -> Result<()> {
         });
         let version = std::ffi::CString::new(env!("CARGO_PKG_VERSION")).unwrap();
         let log = std::ffi::CString::new(data_dir().join("logs").join("karstd.log").to_string_lossy().into_owned()).unwrap_or_default();
-        unsafe { karst_run_main(version.as_ptr(), log.as_ptr(), pair_code, check_update, !karst::at_sign_in() as std::ffi::c_int) };
+        unsafe { karst_run_main(version.as_ptr(), log.as_ptr(), pair_code, check_update, ask, !karst::at_sign_in() as std::ffi::c_int) };
     }
     tokio::runtime::Runtime::new()?.block_on(serve())
 }
 
+#[cfg(not(target_os = "linux"))]
 /// Tries the built-in capture for a few seconds and says what came out; with a file name the
 /// H.264 stream is written there too. For finding out what a computer's encoder does.
 fn capture_test(file: Option<&str>) -> Result<()> {
@@ -229,8 +293,11 @@ fn restart_when_allowed() {
 }
 
 async fn serve() -> Result<()> {
-    service::die_together();
-    input::init();
+    #[cfg(not(target_os = "linux"))]
+    {
+        service::die_together();
+        input::init();
+    }
     #[cfg(target_os = "macos")]
     if !karst::at_sign_in() {
         restart_when_allowed();
@@ -248,6 +315,7 @@ async fn serve() -> Result<()> {
     let id = identity(&state)?;
     log!("{APP}d {} on {}, {} paired device(s)", env!("CARGO_PKG_VERSION"), state.name, state.devices.len());
     // Left on by an earlier run or by hand: outside a session the virtual screen is off.
+    #[cfg(not(target_os = "linux"))]
     screens::tidy_later(60);
     let ctx = Arc::new(Ctx {
         id,
@@ -256,11 +324,18 @@ async fn serve() -> Result<()> {
         ice_waiters: Mutex::new(HashMap::new()),
         next_id: AtomicU64::new(1),
         active: Mutex::new(None),
+        tunnels: Mutex::new(HashMap::new()),
     });
     // Karst Support leaves the door of an installed Karst alone.
-    if !support::ON.load(Ordering::Relaxed) && !karst::at_sign_in() {
+    #[cfg(not(target_os = "linux"))]
+    let door = !support::ON.load(Ordering::Relaxed) && !karst::at_sign_in();
+    #[cfg(target_os = "linux")]
+    let door = true;
+    if door {
         tokio::spawn(local_requests());
     }
+    #[cfg(target_os = "linux")]
+    tokio::spawn(gate::page());
     watch_for_waking();
     log!("this computer can be woken at: {}", match own_macs() { m if m.is_empty() => "(no address found)".to_string(), m => m.join(" ") });
     #[cfg(target_os = "macos")]
@@ -273,6 +348,7 @@ async fn serve() -> Result<()> {
             tray_status("Karst can't reach the server right now");
         }
         *ctx.out.lock().unwrap() = None;
+        ONLINE.store(false, Ordering::Relaxed);
         // Another relay was set: a fresh start waits there.
         if load_state().is_ok_and(|s| s.server != ctx.server) {
             log!("the relay was changed, starting again");
@@ -283,6 +359,9 @@ async fn serve() -> Result<()> {
         tokio::time::sleep(Duration::from_secs(if woke { 1 } else { 5 })).await;
     }
 }
+
+/// True while this computer waits at the relay.
+static ONLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Tells the connection to the server that the computer has been asleep.
 static WOKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -329,7 +408,49 @@ fn local_answer(request: &str) -> String {
             }
             Err(e) => format!("error {e}"),
         },
-        _ => "error".to_string(),
+        // The paired devices, without their keys.
+        "devices" => match load_state() {
+            Ok(state) => serde_json::to_string(&device_lines(&state)).unwrap_or_else(|_| "[]".into()),
+            Err(e) => format!("error {e}"),
+        },
+        // The list of services, for the karst command of a person who may not write it.
+        "services" => match load_state() {
+            Ok(state) => serde_json::to_string(&state.services).unwrap_or_else(|_| "[]".into()),
+            Err(e) => format!("error {e}"),
+        },
+        _ if request.starts_with("device-remove ") => {
+            let tag = request["device-remove ".len()..].trim();
+            let removed = load_state().and_then(|mut state| {
+                let Some(at) = state.devices.iter().position(|d| device_tag(d) == tag) else { bail!("no such device") };
+                let gone = forget(&mut state, at);
+                save_state(&state)?;
+                Ok(gone.into_iter().map(|d| d.name).collect::<Vec<_>>())
+            });
+            match removed {
+                Ok(names) => {
+                    log!("devices: {} removed at this computer", names.join(", "));
+                    unpaired();
+                    serde_json::to_string(&names).unwrap_or_else(|_| "[]".into())
+                }
+                Err(e) => format!("error {e}"),
+            }
+        }
+        _ => {
+            let done = if let Some(what) = request.strip_prefix("service-add ") {
+                serde_json::from_str::<Value>(what)
+                    .map_err(|_| anyhow!("not understood"))
+                    .and_then(|v| service_add(v["name"].as_str().unwrap_or(""), v["url"].as_str().unwrap_or("")))
+                    .inspect(|s| log!("services: {} was added at this computer ({})", s.name, s.url))
+            } else if let Some(n) = request.strip_prefix("service-remove ") {
+                n.trim().parse::<usize>().map_err(|_| anyhow!("not understood")).and_then(service_remove).inspect(|s| log!("services: {} was removed at this computer", s.name))
+            } else {
+                return "error".to_string();
+            };
+            match done {
+                Ok(service) => serde_json::to_string(&service).unwrap_or_else(|_| "error".into()),
+                Err(e) => format!("error {e}"),
+            }
+        }
     }
 }
 
@@ -374,6 +495,7 @@ const VOUCH_DAYS: u64 = 30;
 /// The person paired the first device at this computer; the note carries that trust on to
 /// their other devices, so they need not come back here with every one of them.
 fn vouched(note: &Value, public: &[u8]) -> Option<Device> {
+    #[cfg(not(target_os = "linux"))]
     if support::ON.load(Ordering::Relaxed) {
         return None;
     }
@@ -437,7 +559,7 @@ async fn local_requests() {
     loop {
         let made = unsafe {
             let mut attributes = service::pipe_security();
-            ServerOptions::new().first_pipe_instance(first).create_with_security_attributes_raw(PIPE, &mut attributes as *mut _ as *mut std::ffi::c_void)
+            ServerOptions::new().first_pipe_instance(first).create_with_security_attributes_raw(pipe_name(), &mut attributes as *mut _ as *mut std::ffi::c_void)
         };
         let server = match made {
             Ok(server) => server,
@@ -472,6 +594,37 @@ async fn local_requests() {
 
 // ── Connection to the rendezvous server ───────────────────────────────────────
 
+/// False where Karst only passes services on.
+pub const HAS_SCREEN: bool = cfg!(not(target_os = "linux"));
+
+/// Counts up whenever a device is taken off the list.
+static UNPAIRED: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> = std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+/// Says that the list of devices has lost one: what such a device has open is ended.
+fn unpaired() {
+    UNPAIRED.send_modify(|n| *n += 1);
+}
+
+/// Ends a session or a tunnel when its device is taken off the list while it runs. [tx] is
+/// where that session or tunnel listens; the watch ends with it.
+fn end_when_unpaired(public: &[u8], name: &str, tx: mpsc::UnboundedSender<Value>) {
+    let (key, name) = (B64.encode(public), name.to_string());
+    let mut changed = UNPAIRED.subscribe();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = tx.closed() => return,
+                r = changed.changed() => if r.is_err() { return },
+            }
+            if load_state().is_ok_and(|s| !s.devices.iter().any(|d| d.pubkey == key)) {
+                log!("{name} is no longer paired: its connection is ended");
+                let _ = tx.send(json!({ "t": "bye" }));
+                return;
+            }
+        }
+    });
+}
+
 struct Active {
     cid: String,
     tx: mpsc::UnboundedSender<Value>,
@@ -484,6 +637,8 @@ struct Ctx {
     ice_waiters: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
     next_id: AtomicU64,
     active: Mutex<Option<Active>>,
+    /// Devices that use the services, by their name at the relay. They run beside a session.
+    tunnels: Mutex<HashMap<String, mpsc::UnboundedSender<Value>>>,
 }
 
 impl Ctx {
@@ -545,6 +700,7 @@ async fn signalling(ctx: &Arc<Ctx>) -> Result<()> {
                         ctx.send(json!({ "t": "auth", "pub": B64.encode(&ctx.id.public), "sig": sign(&ctx.id.key, &text) }));
                     }
                     "ready" => {
+                        ONLINE.store(true, Ordering::Relaxed);
                         log!("online, waiting for a phone");
                         tray_status("Karst is online");
                         input::stay_up(45);
@@ -628,6 +784,7 @@ fn on_client(ctx: &Arc<Ctx>, cid: &str, d: &Value) {
                 save_state(&state)?;
                 Ok(Some(device.name))
             });
+            unpaired();
             match removed {
                 Ok(Some(name)) => log!("{name} logged out and was removed"),
                 Ok(None) => {}
@@ -640,6 +797,46 @@ fn on_client(ctx: &Arc<Ctx>, cid: &str, d: &Value) {
             // Also when it was not on the list: what the device wanted is true either way.
             ctx.send_to(cid, json!({ "t": "forgotten" }));
         }
+        // A paired device wants what is on this computer's network, not its screen.
+        "tunnel" => {
+            let public = B64.decode(d["pub"].as_str().unwrap_or("")).unwrap_or_default();
+            let nc = d["nc"].as_str().unwrap_or("").to_string();
+            let known = load_state().ok().and_then(|s| s.devices.into_iter().find(|x| x.pubkey == B64.encode(&public)));
+            let text = format!("karst1|tunnel|{}|{}", ctx.id.host_id, nc);
+            let proven = nc.len() >= 16 && verify(&public, &text, d["sig"].as_str().unwrap_or(""));
+            let known = if proven { known.or_else(|| vouched(&d["vouch"], &public)) } else { None };
+            let Some(device) = known else {
+                ctx.send_to(cid, json!({ "t": "error", "code": "unknown-device" }));
+                return;
+            };
+            let (tx, rx) = mpsc::unbounded_channel();
+            {
+                let mut tunnels = ctx.tunnels.lock().unwrap();
+                if tunnels.len() >= tunnel::MOST_TUNNELS && !tunnels.contains_key(cid) {
+                    ctx.send_to(cid, json!({ "t": "error", "code": "busy" }));
+                    return;
+                }
+                // Asking again on the same connection ends what was there before.
+                tunnels.insert(cid.to_string(), tx.clone());
+            }
+            end_when_unpaired(&public, &device.name, tx.clone());
+            input::stay_awake_quietly();
+            let (ctx, cid) = (ctx.clone(), cid.to_string());
+            tokio::spawn(async move {
+                if let Err(e) = tunnel::session(&ctx, &cid, &device.name, &public, &nc, rx).await {
+                    log!("services: {} left: {e:#}", device.name);
+                    ctx.send_to(&cid, json!({ "t": "error", "code": "session", "detail": format!("{e:#}") }));
+                }
+                let mut tunnels = ctx.tunnels.lock().unwrap();
+                if tunnels.get(&cid).is_some_and(|mine| mine.same_channel(&tx)) {
+                    tunnels.remove(&cid);
+                }
+            });
+        }
+        // There is no screen here to show.
+        #[cfg(target_os = "linux")]
+        "hello" => ctx.send_to(cid, json!({ "t": "error", "code": "no-screen" })),
+        #[cfg(not(target_os = "linux"))]
         "hello" => {
             // A computer that has only just been woken goes back to sleep unless told otherwise.
             input::stay_awake();
@@ -655,6 +852,7 @@ fn on_client(ctx: &Arc<Ctx>, cid: &str, d: &Value) {
                 return;
             };
             let (tx, rx) = mpsc::unbounded_channel();
+            end_when_unpaired(&public, &device.name, tx.clone());
             // One session at a time: a new one takes over from the old one.
             if let Some(old) = ctx.active.lock().unwrap().replace(Active { cid: cid.to_string(), tx }) {
                 let _ = old.tx.send(json!({ "t": "replaced" }));
@@ -689,6 +887,9 @@ fn on_client(ctx: &Arc<Ctx>, cid: &str, d: &Value) {
         _ => {
             if let Some(a) = ctx.active.lock().unwrap().as_ref().filter(|a| a.cid == cid) {
                 let _ = a.tx.send(d.clone());
+            }
+            if let Some(tx) = ctx.tunnels.lock().unwrap().get(cid) {
+                let _ = tx.send(d.clone());
             }
         }
     }
@@ -727,7 +928,8 @@ fn pair(ctx: &Ctx, d: &Value) -> Result<Value> {
     save_state(&state)?;
     log!("paired with {name}");
     let reply = format!("karst1|paired|{}|{}", ctx.id.host_id, phone_pub);
-    Ok(json!({ "t": "paired", "name": state.name, "mac": B64.encode(mac(&secret, &reply)) }))
+    // "screen" tells the device whether there is one to look at here, or only services.
+    Ok(json!({ "t": "paired", "name": state.name, "mac": B64.encode(mac(&secret, &reply)), "screen": HAS_SCREEN }))
 }
 
 // ── One remote session ────────────────────────────────────────────────────────
@@ -751,7 +953,94 @@ impl PeerConnectionEventHandler for Handler {
     }
 }
 
-fn ice_config(servers: &Value) -> Vec<RTCIceServer> {
+/// How this computer gets out to the relay of last resort.
+pub struct Ways {
+    pub ice: Vec<RTCIceServer>,
+    /// True where UDP gets no answer: then the relay is reached over TCP and TLS, at the ports
+    /// of the web, which every network lets through.
+    pub streams: bool,
+}
+
+impl Ways {
+    /// How long the offer waits for its addresses. A relay reached over TLS takes a moment
+    /// longer, and without it there would be nothing to offer.
+    pub fn patience(&self) -> Duration {
+        Duration::from_millis(if self.streams { 4000 } else { 1200 })
+    }
+
+    pub fn setting_engine(&self) -> rtc::peer_connection::configuration::setting_engine::SettingEngine {
+        let builder = rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder::new();
+        match turn_tls() {
+            Some(tls) => builder.with_turn_tls(tls).build(),
+            None => builder.build(),
+        }
+    }
+}
+
+/// What a relay reached over TLS is checked against: the certificate authorities of the web.
+fn turn_tls() -> Option<rtc::turn::tls::TurnTlsConfig> {
+    use rtc::turn::tls::{rustls::RootCertStore, TurnTlsConfig, TurnTlsTrust};
+    static CONFIG: std::sync::OnceLock<Option<TurnTlsConfig>> = std::sync::OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let mut roots = RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            TurnTlsConfig::new(TurnTlsTrust::Roots(Arc::new(roots))).map_err(|e| log!("no relay over TLS: {e}")).ok()
+        })
+        .clone()
+}
+
+/// Asks a STUN server one question over UDP. No answer within a second means UDP does not get
+/// out of this network. KARST_NO_UDP says so without asking, to try the other way.
+async fn udp_works(servers: &Value) -> bool {
+    if std::env::var("KARST_NO_UDP").is_ok() {
+        return false;
+    }
+    let urls = servers.as_array().into_iter().flatten().flat_map(|s| match &s["urls"] {
+        Value::String(u) => vec![u.clone()],
+        Value::Array(a) => a.iter().filter_map(|u| u.as_str().map(String::from)).collect(),
+        _ => vec![],
+    });
+    // Nobody to ask, or no network at all: then nothing is known, and nothing changes.
+    let Some(target) = urls.filter_map(|u| u.strip_prefix("stun:").map(|t| t.split('?').next().unwrap_or(t).to_string())).next() else { return true };
+    let target = if target.contains(':') { target } else { format!("{target}:3478") };
+    let Ok(socket) = tokio::net::UdpSocket::bind(format!("{}:0", local_ip())).await else { return true };
+    let Some(server) = tokio::net::lookup_host(&target).await.ok().and_then(|mut found| found.find(|a| a.is_ipv4())) else { return true };
+    // A STUN binding request: its kind, no content, the magic number, and a number of our own.
+    let id: [u8; 12] = rand::random();
+    let mut ask = vec![0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42];
+    ask.extend_from_slice(&id);
+    let mut buf = [0u8; 512];
+    for _ in 0..3 {
+        if socket.send_to(&ask, server).await.is_err() {
+            // Refused on the spot: that is an answer too.
+            return false;
+        }
+        let answered = tokio::time::timeout(Duration::from_millis(330), async {
+            loop {
+                match socket.recv_from(&mut buf).await {
+                    Ok((n, from)) if from == server && n >= 20 && buf[8..20] == id => return true,
+                    Ok(_) => {}
+                    Err(_) => return false,
+                }
+            }
+        })
+        .await;
+        if answered == Ok(true) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The servers a connection may use, picked for the network this computer is on.
+pub async fn ways(servers: &Value) -> Ways {
+    let streams = !udp_works(servers).await;
+    Ways { ice: ice_config(servers, streams), streams }
+}
+
+fn ice_config(servers: &Value, streams: bool) -> Vec<RTCIceServer> {
+    let tls = turn_tls().is_some();
     let mut out = Vec::new();
     for s in servers.as_array().into_iter().flatten() {
         let urls: Vec<String> = match &s["urls"] {
@@ -759,10 +1048,22 @@ fn ice_config(servers: &Value) -> Vec<RTCIceServer> {
             Value::Array(a) => a.iter().filter_map(|u| u.as_str().map(String::from)).collect(),
             _ => vec![],
         };
-        // The host keeps to plain UDP; the phone may also use the TCP and TLS addresses.
+        // Plain UDP wherever it gets through: nothing is quicker. Where it does not, the
+        // relay's TCP and TLS addresses are the only ones worth asking, and the rest would
+        // only be waited for. (The phone uses all of them by itself.)
         let urls: Vec<String> = urls
             .into_iter()
-            .filter(|u| (u.starts_with("stun:") || u.starts_with("turn:")) && !u.contains("transport=tcp"))
+            .filter(|u| {
+                let stream = u.starts_with("turns:") || (u.starts_with("turn:") && u.contains("transport=tcp"));
+                if streams {
+                    // For tests, KARST_NO_UDP=tls or =tcp keeps to the one kind.
+                    let only = std::env::var("KARST_NO_UDP").unwrap_or_default();
+                    let secure = u.starts_with("turns:");
+                    stream && (tls || !secure) && !(only == "tls" && !secure) && !(only == "tcp" && secure)
+                } else {
+                    (u.starts_with("stun:") || u.starts_with("turn:")) && !stream
+                }
+            })
             .collect();
         if !urls.is_empty() {
             out.push(RTCIceServer {
@@ -780,457 +1081,4 @@ fn local_ip() -> String {
         .and_then(|s| s.connect("1.1.1.1:80").and_then(|_| s.local_addr()))
         .map(|a| a.ip().to_string())
         .unwrap_or_else(|_| "0.0.0.0".into())
-}
-
-async fn session(ctx: &Arc<Ctx>, cid: &str, device_pub: &[u8], nc: &str, mut rx: mpsc::UnboundedReceiver<Value>) -> Result<()> {
-    let servers = ctx.ice_servers().await;
-
-    let feedback = |typ: &str, parameter: &str| RTCPFeedback { typ: typ.into(), parameter: parameter.into() };
-    let codec = RTCRtpCodec {
-        mime_type: MIME_TYPE_H264.to_owned(),
-        clock_rate: 90000,
-        channels: 0,
-        sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f".to_owned(),
-        rtcp_feedback: vec![feedback("goog-remb", ""), feedback("ccm", "fir"), feedback("nack", ""), feedback("nack", "pli")],
-    };
-    let mut media_engine = MediaEngine::default();
-    media_engine.register_codec(
-        RTCRtpCodecParameters { rtp_codec: codec.clone(), payload_type: PAYLOAD_TYPE, ..Default::default() },
-        RtpCodecKind::Video,
-    )?;
-    // Sound has a track of its own. Nothing is sent on it until the phone asks for sound.
-    let sound_codec = RTCRtpCodec {
-        mime_type: MIME_TYPE_OPUS.to_owned(),
-        clock_rate: sound::RATE,
-        channels: 2,
-        sdp_fmtp_line: sound::FMTP.to_owned(),
-        rtcp_feedback: vec![],
-    };
-    media_engine.register_codec(
-        RTCRtpCodecParameters { rtp_codec: sound_codec.clone(), payload_type: sound::PAYLOAD_TYPE, ..Default::default() },
-        RtpCodecKind::Audio,
-    )?;
-    // With the built-in capture the phone reports on every packet, an estimator turns that
-    // into what the connection carries, and the packets are let out at that pace.
-    let mut registry = Registry::new();
-    let mut estimate = None;
-    if video::built_in() {
-        let (estimator, published) = feedback::Published::new(Gcc::new(video::begin(&B64.encode(device_pub)), video::LEAST, video::MOST));
-        registry = configure_congestion_control(registry, estimator, CongestionFeedback::Twcc, &mut media_engine)?;
-        estimate = Some(published);
-    }
-    let registry = register_default_interceptors(registry, &mut media_engine)?;
-    let registry = registry.with(Slot::from(14_000), feedback::KeyRequests::default());
-    // For tests: a slow connection, right next to the wire.
-    let registry = match line::Line::wanted() {
-        Some(line) => registry.with(Slot::from(500), line),
-        None => registry,
-    };
-    delay::clear();
-    let ice = ice_config(&servers);
-    let relay = ice.iter().any(|s| s.urls.iter().any(|u| u.starts_with("turn:")));
-    log!("ways through: direct{}", if relay { " and by relay" } else { " only" });
-    let mut config = RTCConfigurationBuilder::new().with_ice_servers(ice);
-    // KARST_RELAY=1 allows nothing but the relay, to find out whether it works.
-    if std::env::var("KARST_RELAY").is_ok() {
-        config = config.with_ice_transport_policy(rtc::peer_connection::configuration::RTCIceTransportPolicy::Relay);
-    }
-    let config = config.build();
-
-    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
-    let ssrc: u32 = rand::random();
-    let track = Arc::new(TrackLocalStaticRTP::new(MediaStreamTrack::new(
-        "karst".into(),
-        "screen".into(),
-        "screen".into(),
-        RtpCodecKind::Video,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters { ssrc: Some(ssrc), ..Default::default() },
-            codec,
-            ..Default::default()
-        }],
-    )));
-    let sound_ssrc: u32 = rand::random();
-    let sound_track = Arc::new(TrackLocalStaticRTP::new(MediaStreamTrack::new(
-        "karst".into(),
-        "sound".into(),
-        "sound".into(),
-        RtpCodecKind::Audio,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters { ssrc: Some(sound_ssrc), ..Default::default() },
-            codec: sound_codec,
-            ..Default::default()
-        }],
-    )));
-    let pc = PeerConnectionBuilder::new()
-        .with_configuration(config)
-        .with_media_engine(media_engine)
-        .with_interceptor_registry(registry)
-        .with_handler(Arc::new(Handler(ev_tx)))
-        // Sending a file waits when this much of it is still on its way.
-        .with_data_channel_send_buffer_limit(128 * 1024)
-        .with_udp_addrs(vec![format!("{}:0", local_ip())])
-        .build()
-        .await?;
-    let pc = Arc::new(pc);
-    let result = run(ctx, cid, device_pub, nc, &mut rx, &mut ev_rx, &*pc, track, ssrc, (sound_track, sound_ssrc), servers, estimate).await;
-    let _ = pc.close().await;
-    result
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run(
-    ctx: &Arc<Ctx>,
-    cid: &str,
-    device_pub: &[u8],
-    nc: &str,
-    rx: &mut mpsc::UnboundedReceiver<Value>,
-    ev_rx: &mut mpsc::UnboundedReceiver<Ev>,
-    pc: &impl PeerConnection,
-    track: Arc<TrackLocalStaticRTP>,
-    ssrc: u32,
-    sound_track: (Arc<TrackLocalStaticRTP>, u32),
-    servers: Value,
-    estimate: Option<Arc<feedback::Estimate>>,
-) -> Result<()> {
-    pc.add_track(track.clone() as Arc<dyn TrackLocal>).await?;
-    pc.add_track(sound_track.0.clone() as Arc<dyn TrackLocal>).await?;
-    let mut sound: Option<sound::Sound> = None;
-    // Files travel on a channel of their own, so a large one never holds the mouse up. It is
-    // made first: a phone that knows of one channel only keeps the last it hears of.
-    let files = tokio::spawn(files::serve(pc.create_data_channel("files", None).await?));
-    let channel = pc.create_data_channel("input", None).await?;
-
-    let offer = pc.create_offer(None).await?;
-    pc.set_local_description(offer).await?;
-    // All addresses go into the offer itself, so that the signature covers them too.
-    let gathered = async {
-        while let Some(ev) = ev_rx.recv().await {
-            if matches!(ev, Ev::Gathered) {
-                break;
-            }
-        }
-    };
-    let _ = tokio::time::timeout(Duration::from_millis(1200), gathered).await;
-    let offer = pc.local_description().await.ok_or_else(|| anyhow!("no offer"))?;
-    // Which addresses the phone is offered says a lot when a connection cannot be made.
-    let kinds = |t: &str| offer.sdp.lines().filter(|l| l.starts_with("a=candidate") && l.contains(&format!(" typ {t}"))).count();
-    log!("offered: {} own address(es), {} public, {} by relay", kinds("host"), kinds("srflx"), kinds("relay"));
-    let nh = hex::encode(rand::random::<[u8; 16]>());
-    let text = format!("karst1|offer|{nc}|{nh}|{}", hex::encode(Sha256::digest(offer.sdp.as_bytes())));
-    ctx.send_to(cid, json!({ "t": "offer", "sdp": offer.sdp, "ice": servers, "nh": nh, "sig": sign(&ctx.id.key, &text) }));
-
-    let answer = tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            match rx.recv().await {
-                Some(m) if m["t"] == "answer" => break Ok(m),
-                Some(m) if m["t"] == "replaced" || m["t"] == "bye" => break Err(anyhow!("cancelled")),
-                Some(_) => {}
-                None => break Err(anyhow!("cancelled")),
-            }
-        }
-    })
-    .await
-    .map_err(|_| anyhow!("the phone did not answer"))??;
-    let sdp = answer["sdp"].as_str().unwrap_or("").to_string();
-    let text = format!("karst1|answer|{nh}|{nc}|{}", hex::encode(Sha256::digest(sdp.as_bytes())));
-    if !verify(device_pub, &text, answer["sig"].as_str().unwrap_or("")) {
-        bail!("the answer was not signed by the paired phone");
-    }
-    pc.set_remote_description(RTCSessionDescription::answer(sdp)?).await?;
-
-    // Input and screen information travel over the data channel.
-    let (open_tx, mut open_rx) = mpsc::unbounded_channel::<()>();
-    let (bye_tx, mut bye_rx) = mpsc::unbounded_channel::<()>();
-    let (set_tx, mut set_rx) = mpsc::unbounded_channel::<Value>();
-    let reader = {
-        let channel = channel.clone();
-        tokio::spawn(async move {
-            while let Some(event) = channel.poll().await {
-                match event {
-                    DataChannelEvent::OnOpen => {
-                        let _ = open_tx.send(());
-                    }
-                    DataChannelEvent::OnMessage(msg) => {
-                        if let Ok(v) = serde_json::from_slice::<Value>(&msg.data) {
-                            if v["t"] == "bye" {
-                                let _ = bye_tx.send(());
-                            } else if v["t"] == "ph" {
-                                // The phone's own share of the delay.
-                                delay::phone(v["held"].as_u64().unwrap_or(0) as u32, v["tap"].as_u64().unwrap_or(0) as u32, &v);
-                            } else if v["t"] == "ping" {
-                                // Sent straight back: the phone times the way there and back.
-                                let _ = channel.send_text(&json!({ "t": "pong", "n": v["n"] }).to_string()).await;
-                            } else if matches!(v["t"].as_str(), Some("set" | "clip" | "wins" | "win")) {
-                                let _ = set_tx.send(v);
-                            } else {
-                                input::handle(&v);
-                            }
-                        }
-                    }
-                    DataChannelEvent::OnClose => break,
-                    _ => {}
-                }
-            }
-        })
-    };
-
-    let mut video: Option<video::Stream> = None;
-    let mut quality = video::Quality::Auto;
-    let key_wanted: video::KeyWanted = Default::default();
-    let mut key_listener: Option<tokio::task::JoinHandle<()>> = None;
-    let mut last_info = video::Info::default();
-    let mut last_delays = delay::Delays::default();
-    let mut busiest = 0u32;
-    let mut slowest = delay::Delays::default();
-    let mut key_frames = 0u32;
-    let (clip_tx, mut clip_rx) = mpsc::unbounded_channel::<String>();
-    let mut share = false;
-    let mut last_on = (false, false);
-    let mut on_due = 0u32;
-    let mut cursor = tokio::time::interval(Duration::from_millis(50));
-    let mut last_cursor = ((-1, -1), 0u8);
-    screens::session(true);
-    let mut last_screens = (String::new(), screens::shown());
-    let mut display = input::has_display();
-    let mut last_size = ((0, 0), display, (true, true));
-    let mut ticks = 0u32;
-    let mut desktop = input::desktop_generation();
-    let mut is_open = false;
-    let mut lost_since: Option<tokio::time::Instant> = None;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
-    let mut connected = false;
-    let result = loop {
-        tokio::select! {
-            ev = ev_rx.recv() => match ev {
-                Some(Ev::State(state)) => {
-                    log!("connection: {state}");
-                    match state {
-                        RTCPeerConnectionState::Connected => {
-                            connected = true;
-                            lost_since = None;
-                            if video.is_none() {
-                                video = Some(video::Stream::start(track.clone(), ssrc, estimate.is_some()).await?);
-                            }
-                            if key_listener.is_none() {
-                                // The phone says so when it has lost too much of the picture.
-                                let (track, wanted) = (track.clone(), key_wanted.clone());
-                                key_listener = Some(tokio::spawn(async move {
-                                    while let Some(TrackLocalEvent::OnRtcpPacket(_)) = track.poll().await {
-                                        wanted.store(true, Ordering::Relaxed);
-                                    }
-                                }));
-                            }
-                        }
-                        RTCPeerConnectionState::Disconnected => lost_since = Some(tokio::time::Instant::now()),
-                        RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => break Ok(()),
-                        _ => {}
-                    }
-                }
-                Some(_) => {}
-                None => break Ok(()),
-            },
-            m = rx.recv() => match m {
-                Some(m) if m["t"] == "replaced" => {
-                    // The phone that is pushed aside hears why, so it does not try to come back.
-                    let _ = channel.send_text(&json!({ "t": "end", "why": "replaced" }).to_string()).await;
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                    break Ok(());
-                }
-                Some(m) if m["t"] == "bye" => break Ok(()),
-                Some(_) => {}
-                None => break Ok(()),
-            },
-            Some(()) = open_rx.recv() => is_open = true,
-            Some(()) = bye_rx.recv() => break Ok(()),
-            Some(text) = clip_rx.recv() => {
-                if share && is_open {
-                    let _ = channel.send_text(&json!({ "t": "clip", "s": text }).to_string()).await;
-                }
-            }
-            Some(v) = set_rx.recv() => {
-                if v["t"] == "wins" {
-                    let list: Vec<Value> = win::list().into_iter().map(|w| json!({ "id": w.id.to_string(), "n": w.title, "app": w.app })).collect();
-                    let _ = channel.send_text(&json!({ "t": "wins", "list": list }).to_string()).await;
-                    continue;
-                }
-                if v["t"] == "win" {
-                    // One window alone, in the proportions of the phone; or back to everything.
-                    let id = v["id"].as_str().and_then(|s| s.parse::<isize>().ok()).unwrap_or(0);
-                    let shown = id != 0 && win::show(id, v["w"].as_i64().unwrap_or(9) as i32, v["h"].as_i64().unwrap_or(16) as i32);
-                    if !shown { win::restore(); }
-                    // The window needs a moment to arrive where it was sent.
-                    if shown { tokio::time::sleep(Duration::from_millis(150)).await; }
-                    input::set_view(if shown { win::area() } else { None });
-                    if input::view().is_none() { win::restore(); }
-                    let _ = channel.send_text(&json!({ "t": "win", "id": if input::view().is_some() { id.to_string() } else { "0".into() } }).to_string()).await;
-                    log!("window mode: {}", if input::view().is_some() { "one window" } else { "the whole desktop" });
-                    continue;
-                }
-                if v["t"] == "clip" {
-                    if share { if let Some(s) = v["s"].as_str() { clip::set(s); } }
-                    continue;
-                }
-                // Someone who is being helped keeps their own mouse, keyboard and screen.
-                let helping = support::ON.load(Ordering::Relaxed);
-                if let Some(on) = v["block"].as_bool() { if !helping { guard::set_block(on); on_due = ticks + 8; } }
-                if let Some(on) = v["dark"].as_bool() { if !helping { guard::set_dark(on); on_due = ticks + 8; } }
-                if let Some(on) = v["clip"].as_bool() {
-                    share = on;
-                    if on { clip::watch(clip_tx.clone()); } else { clip::unwatch(); }
-                }
-                if let Some(on) = v["sound"].as_bool() {
-                    if on && sound::available() {
-                        if sound.is_none() {
-                            log!("sound: on");
-                            sound = Some(sound::start(sound_track.0.clone(), sound_track.1));
-                        }
-                    } else if sound.take().is_some() {
-                        log!("sound: off");
-                    }
-                }
-                if let Some(q) = v["q"].as_str() {
-                    quality = video::Quality::from(q);
-                    log!("video: quality set to {}", quality.name());
-                }
-                if let Some(hide) = v["wall"].as_bool() {
-                    desk::wallpaper(hide);
-                }
-                if let (Some(w), Some(h)) = (v["w"].as_u64(), v["h"].as_u64()) {
-                    // The phone hears of the new size the same way it hears of any other.
-                    desk::set_resolution(w as u32, h as u32);
-                }
-                if let Some(id) = v["screen"].as_u64() {
-                    if screens::choose(id as u32) {
-                        log!("screen: now showing screen {id}");
-                        last_screens = (String::new(), id as u32);
-                        if let Some(v) = video.as_mut() { v.restart(); }
-                    }
-                }
-            }
-            _ = cursor.tick() => {
-                if !connected && tokio::time::Instant::now() > deadline { break Err(anyhow!("no connection could be made")); }
-                if lost_since.is_some_and(|t| t.elapsed() > Duration::from_secs(12)) { break Ok(()); }
-                // The sign-in screen and the normal desktop each need a capture of their own.
-                if desktop != input::desktop_generation() {
-                    desktop = input::desktop_generation();
-                    if let Some(v) = video.as_mut() { v.restart(); }
-                }
-                if let Some(v) = video.as_mut() {
-                    v.check().await;
-                    if key_wanted.swap(false, Ordering::Relaxed) { v.key(); }
-                    if let Some(e) = estimate.as_ref() {
-                        // A key frame is a burst; what it does to the timing is not the connection's doing.
-                        let keys = v.key_frames();
-                        if keys != key_frames { key_frames = keys; e.burst(); }
-                        v.steer(e.bitrate(), quality);
-                    }
-                }
-                if !is_open { continue }
-                ticks += 1;
-                if ticks % 20 == 10 {
-                    // Once a second: what is being sent, for the phone's session information.
-                    if let Some(v) = video.as_mut() {
-                        let info = v.info();
-                        if let Some(e) = estimate.as_ref() { e.offer(info.kbps as f64 * 1000.0); }
-                        let est = estimate.as_ref().map(|e| (e.bitrate() / 1000.0) as u32).unwrap_or(0);
-                        // Once the estimate has had time to find its level, it is noted for next time.
-                        if ticks > 300 && ticks % 100 == 10 {
-                            if let Some(e) = estimate.as_ref() {
-                                video::carried(e.bitrate());
-                            }
-                        }
-                        // Every ten seconds the log says how the picture is doing, to look into a
-                        // slow session afterwards.
-                        busiest = busiest.max(info.kbps);
-                        let delays = delay::take();
-                        slowest.worst(&delays);
-                        let trace = std::env::var("KARST_TRACE").ok();
-                        let often = trace.as_deref() == Some("2");
-                        if often || ticks % 200 == 10 {
-                            let loss = estimate.as_ref().map(|e| e.loss() * 100.0).unwrap_or(0.0);
-                            let largest = video::largest();
-                            if often || trace.is_some() || busiest > 20 {
-                                log!("video: {} x {}, up to {} kbit/s, {} fps, connection about {est} kbit/s, {loss:.1} % lost, largest picture {} kB{}", info.width, info.height, busiest, info.fps, largest.0 / 1000, if largest.1 { " (a key frame)" } else { "" });
-                                log!("delay: at worst {} ms to make a picture, {} ms until it had left (a packet waited up to {} ms), {} ms to the phone and back, {} ms in the phone, {} ms for a tap to arrive", slowest.making, slowest.leaving, slowest.waiting, slowest.line, slowest.phone, slowest.tap);
-                                if let Some(parts) = delay::phone_parts() { log!("phone: at worst {parts}"); }
-                            }
-                            busiest = 0;
-                            slowest = delay::Delays::default();
-                        }
-                        if info != last_info || delays != last_delays {
-                            let _ = channel.send_text(&json!({ "t": "st", "enc": info.encoder, "w": info.width, "h": info.height, "kbps": info.kbps, "fps": info.fps, "est": est, "q": quality.name(), "behind": delays.behind(), "dm": delays.making, "dl": delays.leaving, "dw": delays.waiting, "dn": delays.line, "dp": delays.phone, "dt": delays.tap }).to_string()).await;
-                            last_info = info;
-                            last_delays = delays;
-                        }
-                    }
-                }
-                // The switches on the phone show what is really so.
-                let on = (guard::blocked(), guard::darkened());
-                if on != last_on || ticks == on_due {
-                    last_on = on;
-                    let _ = channel.send_text(&json!({ "t": "on", "block": on.0, "dark": on.1 }).to_string()).await;
-                }
-                // In window mode the picture follows the window; when it is closed or put away,
-                // the phone gets the whole desktop back.
-                if win::shown().is_some() {
-                    let area = win::area();
-                    if area != input::view() {
-                        input::set_view(area);
-                        if area.is_none() {
-                            win::restore();
-                            let _ = channel.send_text(&json!({ "t": "win", "id": "0" }).to_string()).await;
-                            log!("window mode: the window is gone, back to the whole desktop");
-                        }
-                    }
-                }
-                if ticks % 20 == 0 {
-                    screens::keep();
-                    display = input::has_display();
-                    // A monitor that is switched on or off changes the choice the phone has,
-                    // and may take away the screen it was showing.
-                    let now = (serde_json::Value::from(screens::json()).to_string(), screens::shown());
-                    if now != last_screens {
-                        if now.1 != last_screens.1 { if let Some(v) = video.as_mut() { v.restart(); } }
-                        last_screens = now;
-                        last_size.0 = (0, 0);
-                    }
-                }
-                if ticks % 100 == 1 { input::stay_awake(); }
-                let size = (input::screen_size(), display, input::access());
-                if size != last_size {
-                    // A screen that appears or goes away changes how the capture has to be made.
-                    if size.1 != last_size.1 { if let Some(v) = video.as_mut() { v.restart(); } }
-                    last_size = size;
-                    let (modes, _) = desk::resolutions();
-                    let mut can = if support::ON.load(Ordering::Relaxed) { vec!["clip", "files"] } else { vec!["block", "dark", "clip", "files"] };
-                    if video::built_in() && win::AVAILABLE { can.push("win"); }
-                    if guard::can_sas() { can.push("cad"); }
-                    if sound::available() { can.push("sound"); }
-                    let _ = channel.send_text(&json!({ "t": "scr", "w": size.0.0, "h": size.0.1, "display": display, "modes": modes, "screens": screens::json(), "screen": screens::shown(), "can": can, "os": std::env::var("KARST_TEST_OS").unwrap_or_else(|_| std::env::consts::OS.to_string()), "mac": own_macs(), "net": network_id(), "relay": ctx.server, "noscreen": !size.2.0, "nokeys": !size.2.1 }).to_string()).await;
-                }
-                // The phone draws the pointer itself; it needs to know where it is and its shape.
-                // The move number is read first: the position is then at least as new as it.
-                let seen = input::last_move();
-                let (left, top) = input::view().map(|v| (v.0, v.1)).unwrap_or_else(|| { let s = input::shown_screen(); (s.0, s.1) });
-                let at = input::cursor_pos();
-                let pos = ((at.0 - left, at.1 - top), input::cursor_kind());
-                if pos != last_cursor {
-                    last_cursor = pos;
-                    let _ = channel.send_text(&json!({ "t": "cur", "x": pos.0.0, "y": pos.0.1, "k": pos.1, "n": seen }).to_string()).await;
-                }
-            }
-        }
-    };
-    reader.abort();
-    files.abort();
-    if let Some(k) = key_listener { k.abort(); }
-    win::restore();
-    input::set_view(None);
-    desk::restore();
-    screens::session(false);
-    guard::release();
-    clip::unwatch();
-    drop(video);
-    result
 }

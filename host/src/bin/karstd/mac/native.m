@@ -558,6 +558,8 @@ void karst_in_session(int on) {
 // ── The menu bar ────────────────────────────────────────────────────────────
 
 typedef int (*karst_pair_fn)(char *out, int size);
+// Asks karstd something, as the karst command does: the answer's length, or 0 without one.
+typedef int (*karst_ask_fn)(const char *request, char *out, int size);
 
 // The Karst mark in one colour, for the menu bar: the rock, with the two screens and the line
 // between them in front of it. macOS colours it to suit a light or a dark menu bar.
@@ -598,7 +600,7 @@ static NSImage *karst_mark(void) {
     return image;
 }
 
-@interface KarstTray : NSObject
+@interface KarstTray : NSObject <NSTableViewDataSource, NSTableViewDelegate>
 @end
 
 @implementation KarstTray {
@@ -609,13 +611,29 @@ static NSImage *karst_mark(void) {
     NSString *_log;
     karst_pair_fn _pair;
     karst_pair_fn _check;
+    karst_ask_fn _ask;
+    // The services window: what paired devices may reach through this Mac.
+    NSWindow *_servicesWindow;
+    NSArray *_services;
+    NSTableView *_table;
+    NSTextField *_name;
+    NSTextField *_url;
+    NSButton *_remove;
+    // The paired devices window: who may connect to this Mac.
+    NSWindow *_devicesWindow;
+    NSArray *_devices;
+    NSTableView *_devicesTable;
+    NSButton *_unpair;
 }
 
-- (instancetype)initWithVersion:(NSString *)version log:(NSString *)log pair:(karst_pair_fn)pair check:(karst_pair_fn)check {
+- (instancetype)initWithVersion:(NSString *)version log:(NSString *)log pair:(karst_pair_fn)pair check:(karst_pair_fn)check ask:(karst_ask_fn)ask {
     self = [super init];
     _log = log;
     _pair = pair;
     _check = check;
+    _ask = ask;
+    _services = @[];
+    _devices = @[];
     _item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     _item.button.image = karst_mark();
     _item.button.toolTip = @"Karst";
@@ -625,6 +643,8 @@ static NSImage *karst_mark(void) {
     _status.enabled = NO;
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:@"Pair a new phone…" action:@selector(pair:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Paired devices…" action:@selector(devices:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Services…" action:@selector(services:) keyEquivalent:@""].target = self;
     [menu addItemWithTitle:@"Check for updates" action:@selector(checkForUpdates:) keyEquivalent:@""].target = self;
     [menu addItemWithTitle:@"Show the log" action:@selector(showLog:) keyEquivalent:@""].target = self;
     [menu addItem:NSMenuItem.separatorItem];
@@ -710,6 +730,294 @@ static NSImage *karst_mark(void) {
     [NSApp activateIgnoringOtherApps:YES];
     [_window makeKeyAndOrderFront:nil];
 }
+
+// ── The services window ─────────────────────────────────────────────────────
+
+- (NSString *)ask:(NSString *)request {
+    if (!_ask) return nil;
+    int size = 1 << 17;
+    char *buf = malloc(size);
+    NSString *answer = _ask(request.UTF8String, buf, size) > 0 ? [NSString stringWithUTF8String:buf] : nil;
+    free(buf);
+    return answer;
+}
+
+- (NSArray *)listed {
+    return [self list:@"services"];
+}
+
+- (NSArray *)list:(NSString *)what {
+    NSString *reply = [self ask:what];
+    id list = reply ? [NSJSONSerialization JSONObjectWithData:[reply dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
+    return [list isKindOfClass:NSArray.class] ? list : @[];
+}
+
+- (void)reloadServices {
+    _services = [self listed];
+    [_table reloadData];
+    _remove.enabled = NO;
+}
+
+// karstd's reasons start small, as they do in the terminal.
+- (void)problem:(NSString *)reply {
+    [self problem:reply in:_servicesWindow];
+}
+
+- (void)problem:(NSString *)reply in:(NSWindow *)window {
+    NSString *why = [reply hasPrefix:@"error "] ? [reply substringFromIndex:6] : @"no answer from Karst";
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = [[[why substringToIndex:1].uppercaseString stringByAppendingString:[why substringFromIndex:1]] stringByAppendingString:@"."];
+    [alert beginSheetModalForWindow:window completionHandler:nil];
+}
+
+- (void)addService:(id)sender {
+    NSCharacterSet *blank = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    NSString *name = [_name.stringValue stringByTrimmingCharactersInSet:blank];
+    NSString *url = [_url.stringValue stringByTrimmingCharactersInSet:blank];
+    if (!name.length || !url.length) {
+        [_servicesWindow makeFirstResponder:name.length ? _url : _name];
+        return;
+    }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"name": name, @"url": url} options:0 error:nil];
+    NSString *reply = [self ask:[@"service-add " stringByAppendingString:[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]]];
+    if (!reply || [reply hasPrefix:@"error"]) {
+        [self problem:reply];
+        return;
+    }
+    _name.stringValue = @"";
+    _url.stringValue = @"";
+    [self reloadServices];
+    [_servicesWindow makeFirstResponder:_name];
+}
+
+- (void)removeService:(id)sender {
+    NSInteger row = _table.selectedRow;
+    if (row < 0 || row >= (NSInteger)_services.count) return;
+    NSDictionary *service = _services[row];
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = [NSString stringWithFormat:@"Remove %@?", service[@"name"]];
+    [alert addButtonWithTitle:@"Remove"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:_servicesWindow completionHandler:^(NSModalResponse answer) {
+        if (answer != NSAlertFirstButtonReturn) return;
+        // The list may have changed since it was shown: the place is looked up again by id.
+        NSArray *now = [self listed];
+        for (NSUInteger i = 0; i < now.count; i++) {
+            if (![now[i] isKindOfClass:NSDictionary.class] || ![now[i][@"id"] isEqual:service[@"id"]]) continue;
+            NSString *reply = [self ask:[NSString stringWithFormat:@"service-remove %lu", (unsigned long)(i + 1)]];
+            [self reloadServices];
+            if (!reply || [reply hasPrefix:@"error"]) [self problem:reply];
+            return;
+        }
+        [self reloadServices];
+    }];
+}
+
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)table {
+    return table == _devicesTable ? _devices.count : _services.count;
+}
+
+- (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    NSTextField *label = [table makeViewWithIdentifier:column.identifier owner:self];
+    if (!label) {
+        label = [NSTextField labelWithString:@""];
+        label.identifier = column.identifier;
+        label.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    }
+    NSArray *rows = table == _devicesTable ? _devices : _services;
+    id service = row < (NSInteger)rows.count ? rows[row] : nil;
+    id value = [service isKindOfClass:NSDictionary.class] ? service[column.identifier] : nil;
+    label.stringValue = [value isKindOfClass:NSString.class] ? value : @"";
+    return label;
+}
+
+- (void)tableViewSelectionDidChange:(NSNotification *)note {
+    _remove.enabled = _table.selectedRow >= 0;
+    _unpair.enabled = _devicesTable.selectedRow >= 0;
+}
+
+// ── The paired devices window ───────────────────────────────────────────────
+
+- (void)reloadDevices {
+    _devices = [self list:@"devices"];
+    [_devicesTable reloadData];
+    _unpair.enabled = NO;
+}
+
+- (void)removeDevice:(id)sender {
+    NSInteger row = _devicesTable.selectedRow;
+    if (row < 0 || row >= (NSInteger)_devices.count || ![_devices[row] isKindOfClass:NSDictionary.class]) return;
+    NSDictionary *device = _devices[row];
+    // The devices it passed this Mac on to go with it.
+    NSMutableArray *with = [NSMutableArray new];
+    for (id other in _devices) {
+        if ([other isKindOfClass:NSDictionary.class] && other != device && [other[@"by"] isEqual:device[@"name"]]) [with addObject:other[@"name"]];
+    }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = [NSString stringWithFormat:@"Remove %@?", device[@"name"]];
+    if (with.count) alert.informativeText = [NSString stringWithFormat:@"Also removes: %@.", [with componentsJoinedByString:@", "]];
+    [alert addButtonWithTitle:@"Remove"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:_devicesWindow completionHandler:^(NSModalResponse answer) {
+        if (answer != NSAlertFirstButtonReturn) return;
+        NSString *reply = [self ask:[@"device-remove " stringByAppendingString:device[@"tag"]]];
+        [self reloadDevices];
+        if (!reply || [reply hasPrefix:@"error"]) [self problem:reply in:self->_devicesWindow];
+    }];
+}
+
+- (void)devices:(id)sender {
+    if (!_devicesWindow) {
+        _devicesTable = [NSTableView new];
+        for (NSArray *c in @[@[@"name", @"Name", @190], @[@"day", @"Paired", @100], @[@"by", @"Added by", @130]]) {
+            NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:c[0]];
+            column.title = c[1];
+            column.width = [c[2] doubleValue];
+            column.editable = NO;
+            [_devicesTable addTableColumn:column];
+        }
+        _devicesTable.dataSource = self;
+        _devicesTable.delegate = self;
+        _devicesTable.allowsMultipleSelection = NO;
+        _devicesTable.usesAlternatingRowBackgroundColors = YES;
+        NSScrollView *scroll = [NSScrollView new];
+        scroll.documentView = _devicesTable;
+        scroll.hasVerticalScroller = YES;
+        scroll.borderType = NSBezelBorder;
+        [scroll.widthAnchor constraintEqualToConstant:440].active = YES;
+        [scroll.heightAnchor constraintEqualToConstant:200].active = YES;
+        NSTextField *about = [NSTextField labelWithString:@"Allowed to connect to this Mac."];
+        _unpair = [NSButton buttonWithTitle:@"Remove" target:self action:@selector(removeDevice:)];
+        NSView *gap = [NSView new];
+        [gap setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+        NSStackView *under = [NSStackView stackViewWithViews:@[gap, _unpair]];
+        [under.widthAnchor constraintEqualToConstant:440].active = YES;
+        NSStackView *stack = [NSStackView stackViewWithViews:@[about, scroll, under]];
+        stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+        stack.alignment = NSLayoutAttributeLeading;
+        stack.spacing = 10;
+        stack.edgeInsets = NSEdgeInsetsMake(18, 20, 20, 20);
+        _devicesWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 480, 320) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+        _devicesWindow.title = @"Karst paired devices";
+        _devicesWindow.releasedWhenClosed = NO;
+        _devicesWindow.contentView = stack;
+        [_devicesWindow setContentSize:stack.fittingSize];
+        [_devicesWindow center];
+    }
+    [self reloadDevices];
+    [NSApp activateIgnoringOtherApps:YES];
+    [_devicesWindow makeKeyAndOrderFront:nil];
+}
+
+// For tests, one step every two seconds: "Name|address" is typed and added, "-" removes the
+// first of the list and says yes to the question.
+- (void)trySteps:(NSArray<NSString *> *)steps at:(NSUInteger)i {
+    if (i >= steps.count) return;
+    NSString *step = steps[i];
+    NSArray<NSString *> *parts = [step componentsSeparatedByString:@"|"];
+    if (parts.count == 2) {
+        _name.stringValue = parts[0];
+        _url.stringValue = parts[1];
+        [self addService:nil];
+    } else if ([step isEqualToString:@"-"]) {
+        [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+        [self removeService:nil];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            NSWindow *sheet = self->_servicesWindow.attachedSheet;
+            if (sheet) [self->_servicesWindow endSheet:sheet returnCode:NSAlertFirstButtonReturn];
+        });
+    } else if ([step isEqualToString:@"devices"]) {
+        [self devices:nil];
+    } else if ([step isEqualToString:@"unpair"]) {
+        [_devicesTable selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+        [self removeDevice:nil];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            NSWindow *sheet = self->_devicesWindow.attachedSheet;
+            if (sheet) [self->_devicesWindow endSheet:sheet returnCode:NSAlertFirstButtonReturn];
+        });
+    } else if ([step hasPrefix:@"shot:"]) {
+        // A picture of the window's inside, drawn by the window itself.
+        NSView *view = (_devicesWindow.visible ? _devicesWindow : _servicesWindow).contentView;
+        NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+        [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
+        [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[step substringFromIndex:5] atomically:YES];
+    } else if ([step isEqualToString:@"ok"]) {
+        NSWindow *sheet = _servicesWindow.attachedSheet;
+        if (sheet) [_servicesWindow endSheet:sheet returnCode:NSAlertFirstButtonReturn];
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self trySteps:steps at:i + 1]; });
+}
+
+- (void)services:(id)sender {
+    if (!_servicesWindow) {
+        _table = [NSTableView new];
+        for (NSArray *c in @[@[@"name", @"Name", @150], @[@"url", @"Address", @270]]) {
+            NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:c[0]];
+            column.title = c[1];
+            column.width = [c[2] doubleValue];
+            column.editable = NO;
+            [_table addTableColumn:column];
+        }
+        _table.dataSource = self;
+        _table.delegate = self;
+        _table.allowsMultipleSelection = NO;
+        _table.usesAlternatingRowBackgroundColors = YES;
+        NSScrollView *scroll = [NSScrollView new];
+        scroll.documentView = _table;
+        scroll.hasVerticalScroller = YES;
+        scroll.borderType = NSBezelBorder;
+        [scroll.widthAnchor constraintEqualToConstant:440].active = YES;
+        [scroll.heightAnchor constraintEqualToConstant:170].active = YES;
+
+        NSTextField *about = [NSTextField labelWithString:@"Reachable from paired devices through this Mac."];
+        _remove = [NSButton buttonWithTitle:@"Remove" target:self action:@selector(removeService:)];
+        _name = [NSTextField textFieldWithString:@""];
+        _name.placeholderString = @"Home Assistant";
+        _url = [NSTextField textFieldWithString:@""];
+        _url.placeholderString = @"http://192.168.1.10:8123";
+        NSTextField *hint = [NSTextField labelWithString:@"http://, https://, ssh:// or tcp://host:port"];
+        hint.textColor = NSColor.secondaryLabelColor;
+        hint.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+        NSButton *add = [NSButton buttonWithTitle:@"Add" target:self action:@selector(addService:)];
+        add.keyEquivalent = @"\r";
+        NSGridView *grid = [NSGridView gridViewWithViews:@[
+            @[[NSTextField labelWithString:@"Name"], _name],
+            @[[NSTextField labelWithString:@"Address"], _url],
+            @[NSGridCell.emptyContentView, hint],
+            @[NSGridCell.emptyContentView, add],
+        ]];
+        grid.rowSpacing = 8;
+        [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
+        grid.rowAlignment = NSGridRowAlignmentFirstBaseline;
+        [grid cellForView:add].xPlacement = NSGridCellPlacementTrailing;
+        [_name.widthAnchor constraintEqualToConstant:370].active = YES;
+        [_url.widthAnchor constraintEqualToConstant:370].active = YES;
+        _name.nextKeyView = _url;
+
+        // Remove sits under the list's right end.
+        NSView *gap = [NSView new];
+        [gap setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+        NSStackView *under = [NSStackView stackViewWithViews:@[gap, _remove]];
+        [under.widthAnchor constraintEqualToConstant:440].active = YES;
+        NSStackView *stack = [NSStackView stackViewWithViews:@[about, scroll, under, grid]];
+        stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+        stack.alignment = NSLayoutAttributeLeading;
+        stack.spacing = 10;
+        [stack setCustomSpacing:18 afterView:under];
+        stack.edgeInsets = NSEdgeInsetsMake(18, 20, 20, 20);
+
+        _servicesWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 480, 420) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+        _servicesWindow.title = @"Karst services";
+        _servicesWindow.releasedWhenClosed = NO;
+        _servicesWindow.contentView = stack;
+        [_servicesWindow setContentSize:stack.fittingSize];
+        [_servicesWindow center];
+    }
+    [self reloadServices];
+    [NSApp activateIgnoringOtherApps:YES];
+    [_servicesWindow makeKeyAndOrderFront:nil];
+    [_servicesWindow makeFirstResponder:_name];
+}
 @end
 
 static KarstTray *g_tray;
@@ -722,7 +1030,7 @@ void karst_tray_status(const char *text) {
 }
 
 // The main thread has to serve macOS: for the menu bar, the keyboard layout and the like.
-void karst_run_main(const char *version, const char *log, karst_pair_fn pair, karst_pair_fn check, int tray) {
+void karst_run_main(const char *version, const char *log, karst_pair_fn pair, karst_pair_fn check, karst_ask_fn ask, int tray) {
     // At the sign-in screen there is no menu bar to sit in.
     if (!tray) {
         CFRunLoopRun();
@@ -731,7 +1039,27 @@ void karst_run_main(const char *version, const char *log, karst_pair_fn pair, ka
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        g_tray = [[KarstTray alloc] initWithVersion:[NSString stringWithUTF8String:version] log:[NSString stringWithUTF8String:log] pair:pair check:check];
+        // No menu of its own is on screen, but the keys of one are wanted in the windows:
+        // without it nothing can be pasted into a field.
+        NSMenu *bar = [NSMenu new];
+        NSMenu *window = [NSMenu new];
+        [window addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+        [bar addItemWithTitle:@"" action:nil keyEquivalent:@""].submenu = window;
+        NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+        [edit addItemWithTitle:@"Undo" action:NSSelectorFromString(@"undo:") keyEquivalent:@"z"];
+        [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+        [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+        [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+        [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+        [bar addItemWithTitle:@"Edit" action:nil keyEquivalent:@""].submenu = edit;
+        NSApp.mainMenu = bar;
+        g_tray = [[KarstTray alloc] initWithVersion:[NSString stringWithUTF8String:version] log:[NSString stringWithUTF8String:log] pair:pair check:check ask:ask];
+        // For tests: the window without a click in the menu bar.
+        const char *show = getenv("KARST_SHOW_SERVICES");
+        if (show) {
+            NSString *steps = [NSString stringWithUTF8String:show];
+            dispatch_async(dispatch_get_main_queue(), ^{ [g_tray services:nil]; [g_tray trySteps:[steps componentsSeparatedByString:@";"] at:0]; });
+        }
         [NSApp run];
     }
     for (;;) sleep(3600);

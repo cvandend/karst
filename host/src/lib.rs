@@ -1,6 +1,6 @@
 //! What the host (karstd) and the command line (karst) share: stored state and keys.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 pub use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 pub use base64::Engine;
 use hmac::{Hmac, Mac};
@@ -40,6 +40,50 @@ pub struct Device {
     pub by: String,
 }
 
+/// A device's handle for lists and buttons: not its key, which need not be shown around.
+pub fn device_tag(device: &Device) -> String {
+    hex::encode(&Sha256::digest(device.pubkey.as_bytes())[..8])
+}
+
+/// A paired device as the lists show it.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct DeviceLine {
+    pub tag: String,
+    pub name: String,
+    /// The day it was paired, as 2026-12-29 (UTC).
+    pub day: String,
+    /// The name of the device that passed this computer on to it; empty when it was paired here.
+    pub by: String,
+}
+
+pub fn device_lines(state: &State) -> Vec<DeviceLine> {
+    state
+        .devices
+        .iter()
+        .map(|d| DeviceLine {
+            tag: device_tag(d),
+            name: d.name.clone(),
+            day: day(d.added),
+            by: state.devices.iter().find(|x| !d.by.is_empty() && x.pubkey == d.by).map(|x| x.name.clone()).unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// The day of a time in seconds since 1970, as 2026-12-29 (UTC).
+pub fn day(secs: u64) -> String {
+    // Days to a date, after Howard Hinnant's civil_from_days.
+    let z = (secs / 86400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 /// Takes a device off the list, and with it every device that it vouched for.
 pub fn forget(state: &mut State, index: usize) -> Vec<Device> {
     let mut gone = vec![state.devices.remove(index)];
@@ -73,6 +117,113 @@ pub struct State {
     pub devices: Vec<Device>,
     #[serde(default)]
     pub pending: Vec<Pending>,
+    /// What on this computer's network the paired devices may reach through it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<Service>,
+}
+
+/// One service on this computer's network: a name for the list, and where it is.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Service {
+    /// What the devices call it by. It stays the same when the name or the address changes.
+    pub id: String,
+    pub name: String,
+    /// http://host[:port][/path] or https://…
+    pub url: String,
+}
+
+/// How many services a computer may offer.
+pub const MOST_SERVICES: usize = 50;
+
+/// The computer and port a service's address means, or nothing when it is not an address
+/// Karst can serve: http and https for pages, ssh and tcp (with its port) for a plain
+/// connection. No password in it; ssh may name the user, which only the device's SSH client uses.
+pub fn service_target(url: &str) -> Option<(String, u16)> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default = match scheme.as_str() {
+        "http" => Some(80),
+        "https" => Some(443),
+        "ssh" => Some(22),
+        "tcp" => None,
+        _ => return None,
+    };
+    let page = scheme.starts_with("http");
+    let authority = rest.split(['/', '?', '#']).next()?;
+    // Only a page's address goes on after the computer and the port.
+    if !page && !matches!(&rest[authority.len()..], "" | "/") {
+        return None;
+    }
+    let authority = match authority.split_once('@') {
+        Some((user, at)) if scheme == "ssh" && !user.is_empty() && user.len() <= 64 && user.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_') => at,
+        Some(_) => return None,
+        None => authority,
+    };
+    if authority.is_empty() || authority.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
+        // An IPv6 address stands in brackets, and nothing but a port may follow them.
+        let (host, after) = inner.split_once(']')?;
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return None;
+        }
+        match after {
+            "" => (host, None),
+            _ => (host, Some(after.strip_prefix(':')?)),
+        }
+    } else {
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        };
+        let fine = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_';
+        if host.is_empty() || host.len() > 253 || !host.chars().all(fine) {
+            return None;
+        }
+        (host, port)
+    };
+    let port = match port {
+        Some(text) => text.parse::<u16>().ok().filter(|p| *p != 0)?,
+        None => default?,
+    };
+    Some((host.to_ascii_lowercase(), port))
+}
+
+#[cfg(test)]
+mod service_tests {
+    use super::service_target;
+
+    #[test]
+    fn days() {
+        assert_eq!(super::day(0), "1970-01-01");
+        assert_eq!(super::day(951_782_400), "2000-02-29");
+        assert_eq!(super::day(1_798_502_400), "2026-12-29");
+        assert_eq!(super::day(1_798_588_799), "2026-12-29");
+        assert_eq!(super::day(1_798_761_600), "2027-01-01");
+    }
+
+    #[test]
+    fn addresses() {
+        let t = |u| service_target(u);
+        assert_eq!(t("http://192.168.1.50:8123"), Some(("192.168.1.50".into(), 8123)));
+        assert_eq!(t("http://homeassistant.local:8123/lovelace"), Some(("homeassistant.local".into(), 8123)));
+        assert_eq!(t("https://NAS.lan"), Some(("nas.lan".into(), 443)));
+        assert_eq!(t("http://nas"), Some(("nas".into(), 80)));
+        assert_eq!(t(" http://localhost:8080/?a=1 "), Some(("localhost".into(), 8080)));
+        assert_eq!(t("http://[fe80::1]:81/x"), Some(("fe80::1".into(), 81)));
+        assert_eq!(t("https://[::1]"), Some(("::1".into(), 443)));
+        assert_eq!(t("ssh://nas.lan"), Some(("nas.lan".into(), 22)));
+        assert_eq!(t("ssh://pi@192.168.1.96:2222/"), Some(("192.168.1.96".into(), 2222)));
+        assert_eq!(t("SSH://[fe80::1]"), Some(("fe80::1".into(), 22)));
+        assert_eq!(t("tcp://192.168.1.100:3389"), Some(("192.168.1.100".into(), 3389)));
+        for bad in ["tcp://nas", "tcp://nas:0", "ssh://", "ssh://@nas", "ssh://a:b@nas", "ssh://a b@nas", "ssh://nas/path", "tcp://nas:22/x", "tcp://u@nas:22", "http://u@nas", "ssh://nas?x", "ssh://u@"] {
+            assert_eq!(t(bad), None, "{bad}");
+        }
+        for bad in ["", "nas:80", "ftp://nas", "http://", "http://user:pw@nas", "http://nas:0", "http://nas:99999", "http://nas:x", "http://a b", "http://[::1", "http://[nothex]:80", "http:///path", "file:///c:/x"] {
+            assert_eq!(t(bad), None, "{bad}");
+        }
+    }
 }
 
 pub fn data_dir() -> PathBuf {
@@ -261,6 +412,11 @@ pub fn new_pairing_code(minutes: u64) -> Result<String> {
 /// Where a running karstd listens for the person at this computer: "ping" and "pair".
 pub const PIPE: &str = r"\\.\pipe\karst";
 
+/// The pipe's name. A second Karst beside the installed one, for tests, is given its own (KARST_PIPE).
+pub fn pipe_name() -> String {
+    std::env::var("KARST_PIPE").ok().filter(|n| n.starts_with(r"\\.\pipe\karst")).unwrap_or_else(|| PIPE.to_string())
+}
+
 /// The same door where there are no such pipes: a socket beside the list of phones.
 pub fn socket_path() -> PathBuf {
     data_dir().join("karstd.sock")
@@ -276,12 +432,53 @@ pub fn ask_karstd(request: &str) -> Option<String> {
         stream
     };
     #[cfg(windows)]
-    let mut pipe = std::fs::OpenOptions::new().read(true).write(true).open(PIPE).ok()?;
+    let mut pipe = std::fs::OpenOptions::new().read(true).write(true).open(pipe_name()).ok()?;
     pipe.write_all(format!("{request}\n").as_bytes()).ok()?;
     let mut line = String::new();
     BufReader::new(pipe).read_line(&mut line).ok()?;
     let line = line.trim();
     (!line.is_empty()).then(|| line.to_string())
+}
+
+// ── Services ──────────────────────────────────────────────────────────────────
+
+/// Checks a new service against the ones there are, and gives it its id.
+pub fn service_new(list: &[Service], name: &str, url: &str) -> Result<Service> {
+    let name: String = name.chars().filter(|c| !c.is_control()).take(60).collect::<String>().trim().to_string();
+    let url = url.trim().to_string();
+    if name.is_empty() {
+        bail!("the service needs a name");
+    }
+    if url.len() > 500 || service_target(&url).is_none() {
+        bail!("the address must look like http://192.168.1.10:8123, https://nas.local, ssh://nas.local or tcp://192.168.1.10:3389");
+    }
+    if list.len() >= MOST_SERVICES {
+        bail!("there are {MOST_SERVICES} services already");
+    }
+    if list.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
+        bail!("there is a service called {name} already");
+    }
+    Ok(Service { id: hex::encode(rand::random::<[u8; 6]>()), name, url })
+}
+
+/// Adds something on this computer's network to what the paired devices may reach.
+pub fn service_add(name: &str, url: &str) -> Result<Service> {
+    let mut state = load_state()?;
+    let service = service_new(&state.services, name, url)?;
+    state.services.push(service.clone());
+    save_state(&state)?;
+    Ok(service)
+}
+
+/// Takes the service with this number, counted from one as `karst services` lists them, off the list.
+pub fn service_remove(n: usize) -> Result<Service> {
+    let mut state = load_state()?;
+    if n == 0 || n > state.services.len() {
+        bail!("there is no service {n}");
+    }
+    let gone = state.services.remove(n - 1);
+    save_state(&state)?;
+    Ok(gone)
 }
 
 // ── Waking a sleeping computer ────────────────────────────────────────────────
@@ -368,7 +565,51 @@ fn router_mac() -> Option<[u8; 6]> {
     }
 }
 
-#[cfg(unix)]
+/// Linux: the way out of this network (the card and the router's address), as the kernel tells it.
+#[cfg(target_os = "linux")]
+fn default_route() -> Option<(String, std::net::Ipv4Addr)> {
+    // Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT
+    let text = std::fs::read_to_string("/proc/net/route").ok()?;
+    text.lines()
+        .skip(1)
+        .filter_map(|line| {
+            let w: Vec<&str> = line.split_whitespace().collect();
+            if w.len() < 8 || w[1] != "00000000" || w[7] != "00000000" {
+                return None;
+            }
+            let gateway = u32::from_str_radix(w[2], 16).ok().filter(|g| *g != 0)?;
+            Some((w[6].parse::<u32>().unwrap_or(0), w[0].to_string(), std::net::Ipv4Addr::from(gateway.to_ne_bytes())))
+        })
+        .min_by_key(|route| route.0)
+        .map(|(_, card, gateway)| (card, gateway))
+}
+
+#[cfg(target_os = "linux")]
+fn router_mac() -> Option<[u8; 6]> {
+    let (card, gateway) = default_route()?;
+    // IP address, HW type, Flags, HW address, Mask, Device
+    let text = std::fs::read_to_string("/proc/net/arp").ok()?;
+    text.lines().skip(1).find_map(|line| {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        if w.len() < 6 || w[0] != gateway.to_string() || w[5] != card || w[3] == "00:00:00:00:00:00" {
+            return None;
+        }
+        parse_mac(w[3])
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub fn own_macs() -> Vec<String> {
+    let Some((card, _)) = default_route() else { return Vec::new() };
+    std::fs::read_to_string(format!("/sys/class/net/{card}/address"))
+        .ok()
+        .map(|m| m.trim().to_lowercase())
+        .filter(|m| parse_mac(m).is_some())
+        .into_iter()
+        .collect()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 fn router_mac() -> Option<[u8; 6]> {
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -418,7 +659,7 @@ pub fn own_macs() -> Vec<String> {
     out
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 pub fn own_macs() -> Vec<String> {
     // Asked for with every session, and it costs a few programs to find out.
     static KNOWN: std::sync::Mutex<Option<(String, Vec<String>)>> = std::sync::Mutex::new(None);
@@ -456,12 +697,12 @@ pub fn own_macs() -> Vec<String> {
     found
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 const HIDDEN_MAC: &str = "02:00:00:00:00:00";
 
 /// The address of a network card where ifconfig does not tell it: from the Mac's network
 /// settings, and failing that from its list of hardware.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn real_mac(card: &str) -> Option<String> {
     let usable = |m: &str| parse_mac(m).is_some() && m != HIDDEN_MAC;
     if let Ok(out) = std::process::Command::new("/usr/sbin/networksetup").args(["-getmacaddress", card]).output() {
