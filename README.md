@@ -4,14 +4,7 @@
 
 # Karst
 
-Self-hosted remote desktop. A host daemon on Windows or macOS streams the screen to an Android
-client over WebRTC and takes mouse, keyboard, clipboard and file transfers back. Signalling goes
-through a small Cloudflare Worker that you deploy yourself. There are no accounts and no
-third-party servers in the media path.
-
-Beyond the screen, a host can act as a tunnel endpoint for services on its own network:
-internal HTTP(S) sites open in the app, and SSH or raw TCP services appear as a loopback port on
-the phone. See [Tunnels to internal services](#tunnels-to-internal-services).
+A self-hosted remote desktop powered by WebRTC. Stream your Windows or macOS screen to a browser or Android app with full mouse, keyboard, clipboard, and file transfer support. Hosts (including Linux) can also act as tunnel endpoints—exposing internal HTTP/HTTPS web apps inside the app and forwarding SSH or other TCP services to a local port on your phone. (iOS coming soon.)
 
 ## Components
 
