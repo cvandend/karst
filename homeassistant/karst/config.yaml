@@ -1,5 +1,5 @@
 name: Karst
-version: "0.9.1"
+version: "0.11.2"
 slug: karst
 description: Reach Home Assistant and other services on this network from the Karst app.
 url: https://github.com/cvandend/karst
@@ -26,3 +26,4 @@ schema:
   services:
     - name: str
       url: str
+      dir: str?

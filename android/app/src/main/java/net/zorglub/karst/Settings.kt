@@ -52,6 +52,7 @@ fun SettingsScreen(store: Store, lock: Lock, activity: FragmentActivity, onLockC
     var sound by remember { mutableStateOf(store.sound) }
     var sharing by remember { mutableStateOf(false) }
     var shareNotice by remember { mutableStateOf<String?>(null) }
+    var signingOut by remember { mutableStateOf(false) }
     val hasComputers = remember { store.hosts().isNotEmpty() }
     val canFinger = remember { Fingerprint.possible(activity) }
     val version = remember { runCatching { activity.packageManager.getPackageInfo(activity.packageName, 0).versionName }.getOrNull() ?: "" }
@@ -60,8 +61,8 @@ fun SettingsScreen(store: Store, lock: Lock, activity: FragmentActivity, onLockC
     Surface(color = Stone, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Row(Modifier.padding(start = 8.dp, top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(KarstIcons.ArrowLeft, "Back", tint = Color.White) }
-                Text("Settings", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp))
+                IconButton(onClick = onBack) { Icon(KarstIcons.ArrowLeft, "Back", tint = Ink) }
+                Text("Settings", color = Ink, fontSize = 26.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp))
             }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
                 SectionLabel("Lock")
@@ -109,6 +110,18 @@ fun SettingsScreen(store: Store, lock: Lock, activity: FragmentActivity, onLockC
                     )
                 }
 
+                // Only with a hosted relay, which asks for an account.
+                if (Account.site.isNotEmpty()) {
+                    val site = Account.site.substringAfter("://")
+                    SectionLabel("Account")
+                    if (Account.email.isEmpty()) {
+                        LinkRow("Sign in", site) { Account.signIn(activity) }
+                    } else {
+                        LinkRow("Account", "${Account.email}, $site") { Account.open(activity) }
+                        LinkRow("Sign out", null) { signingOut = true }
+                    }
+                }
+
                 SectionLabel("Pointer")
                 ChoiceRow("Trackpad mode", "Drag to move the cursor, just like a laptop trackpad.", selected = !touch) { touch = false; store.touchMode = false }
                 ChoiceRow("Touch mode", "Tap directly where you want to click.", selected = touch) { touch = true; store.touchMode = true }
@@ -141,8 +154,25 @@ fun SettingsScreen(store: Store, lock: Lock, activity: FragmentActivity, onLockC
             }
         }
     }
+    if (signingOut) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { signingOut = false },
+            title = { Text("Sign out?") },
+            text = { Text("Computers on ${Account.site.substringAfter("://")} need the account.") },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { Account.signOut(); signingOut = false }) { Text("Sign out") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { signingOut = false }) { Text("Cancel") } },
+        )
+    }
     if (sharing) {
         ModalBottomSheet(onDismissRequest = { sharing = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) { ShareSheet() }
+    }
+}
+
+@Composable
+private fun LinkRow(label: String, hint: String?, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 24.dp, vertical = 10.dp)) {
+        Text(label, fontSize = 17.sp)
+        if (hint != null) Text(hint, fontSize = 14.sp, lineHeight = 19.sp, color = StoneLight)
     }
 }
 

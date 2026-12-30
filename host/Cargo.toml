@@ -1,12 +1,12 @@
 [package]
 name = "karst"
-version = "0.9.1"
+version = "0.11.4"
 license = "Apache-2.0"
 edition = "2021"
 
 [dependencies]
-webrtc = { version = "0.21", features = ["turn-tls"] }
-rtc = "0.21"
+webrtc = { version = "=0.22.0-alpha.2", features = ["turn-tls"] }
+rtc = "=0.22.0-alpha.2"
 tokio = { version = "1", features = ["full"] }
 futures = "0.3"
 async-trait = "0.1"
@@ -25,6 +25,7 @@ qrcode = { version = "0.14", default-features = false }
 socket2 = "0.6"
 webpki-roots = "1"
 unsafe-libopus = "0.2"
+portable-pty = "0.9"
 
 # The relay is reached with the system's own TLS, except on Linux: there Karst is one file
 # that brings everything along (the Home Assistant add-on).
@@ -59,6 +60,8 @@ windows-sys = { version = "0.59", features = [
   "Win32_UI_Shell",
   "Win32_UI_Controls",
   "Win32_System_Console",
+  "Win32_System_Environment",
+  "Win32_System_Pipes",
   "Win32_System_JobObjects",
   "Win32_System_RemoteDesktop",
   "Win32_System_Services",

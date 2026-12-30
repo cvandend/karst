@@ -4,7 +4,8 @@
 //!   karst devices    list the paired phones
 //!   karst unpair N   remove a paired phone
 //!   karst services                list what the paired devices may reach through this computer
-//!   karst services add NAME URL   add a service on this computer's network (http, https, ssh or tcp)
+//!   karst services add NAME URL [--in FOLDER]   add a service on this computer's network (http, https, ssh,
+//!                                 tcp or terminal); --in is the folder a terminal starts in
 //!   karst services remove N       remove one
 //!   karst display install DIR   add a virtual screen, for a computer whose monitor is off
 //!   karst display remove        take the virtual screen away again
@@ -104,15 +105,15 @@ fn cmd_services() -> Result<()> {
         println!("No services. Add one: karst services add \"Home Assistant\" http://192.168.1.10:8123");
     }
     for (i, s) in services.iter().enumerate() {
-        println!("{}  {}  {}", i + 1, s.name, s.url);
+        println!("{}  {}  {}{}", i + 1, s.name, s.url, if s.dir.is_empty() { String::new() } else { format!("  in {}", s.dir) });
     }
     Ok(())
 }
 
-fn cmd_service_add(name: &str, url: &str) -> Result<()> {
-    let added: Service = match through_karstd(&format!("service-add {}", serde_json::json!({ "name": name, "url": url }))) {
+fn cmd_service_add(name: &str, url: &str, dir: &str) -> Result<()> {
+    let added: Service = match through_karstd(&format!("service-add {}", serde_json::json!({ "name": name, "url": url, "dir": dir }))) {
         Some(reply) => serde_json::from_str(&reply?)?,
-        None => service_add(name, url)?,
+        None => service_add(name, url, dir)?,
     };
     println!("Added {} ({}). Paired devices see it the next time they connect.", added.name, added.url);
     Ok(())
@@ -463,9 +464,13 @@ fn main() -> Result<()> {
         Some("unpair") => cmd_unpair(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0)),
         Some("services") => match (args.get(1).map(String::as_str), args.get(2), args.get(3)) {
             (None, _, _) => cmd_services(),
-            (Some("add"), Some(name), Some(url)) => cmd_service_add(name, url),
+            (Some("add"), Some(name), Some(url)) => match (args.get(4).map(String::as_str), args.get(5), args.get(6)) {
+                (None, _, _) => cmd_service_add(name, url, ""),
+                (Some("--in"), Some(dir), None) => cmd_service_add(name, url, dir),
+                _ => bail!("karst services add NAME URL [--in FOLDER]"),
+            },
             (Some("remove"), Some(n), None) => cmd_service_drop(n.parse().unwrap_or(0)),
-            _ => bail!("karst services | services add NAME URL | services remove N"),
+            _ => bail!("karst services | services add NAME URL [--in FOLDER] | services remove N"),
         },
         #[cfg(windows)]
         Some("display") => match (args.get(1).map(String::as_str), args.get(2)) {
@@ -482,7 +487,7 @@ fn main() -> Result<()> {
         _ => {
             println!("karst service install | service remove");
             println!("karst pair | devices | unpair N | display install DIR | display remove");
-            println!("karst services | services add NAME URL | services remove N");
+            println!("karst services | services add NAME URL [--in FOLDER] | services remove N");
             println!("karst relay [ADDRESS] | version | update | release keygen | release publish");
             Ok(())
         }

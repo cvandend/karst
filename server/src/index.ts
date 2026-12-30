@@ -11,6 +11,12 @@ export interface Env {
   // The relay key. When it is set, only hosts and clients that send it are let in, so nobody
   // else can use this relay (and its TURN allowance) for computers of their own.
   RELAY_KEY?: string;
+  // The public half of an account key. When it is set, a client is only passed on after it
+  // has sent a token signed with that key, and TURN is only handed out while such a client
+  // is connected. Hosts are not asked for one. Unset, the default, nothing is checked.
+  ACCOUNT_PUB?: string;
+  // Where a client signs in and gets its token: https://account.example. Told to every client.
+  ACCOUNT_URL?: string;
 }
 
 // True when the request carries the relay key, or when this relay asks for none.
@@ -46,11 +52,31 @@ export default {
 
 type Attachment =
   | { role: "host"; hostId: string; nonce: string; authed: boolean; at?: number }
-  | { role: "client"; cid: string };
+  // `until` is when the client's account token runs out, in seconds; absent until it sent one.
+  | { role: "client"; cid: string; until?: number };
 
 const b64u = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 const hex = (b: ArrayBuffer | Uint8Array) => [...new Uint8Array(b as ArrayBuffer)].map((x) => x.toString(16).padStart(2, "0")).join("");
 const randomHex = (n: number) => hex(crypto.getRandomValues(new Uint8Array(n)));
+
+// An account token is `<payload>.<signature>`, both base64url. The payload is JSON with `exp`
+// (seconds) and `sub`, an id that says nothing about the person. The signature is ECDSA P-256
+// over `karst1|account|<payload>`. Answers when the token runs out, or why it is not taken.
+export async function accountToken(token: unknown, pub: string, now: number): Promise<number | "invalid" | "expired"> {
+  try {
+    if (typeof token !== "string" || token.length > 2048) return "invalid";
+    const [payload, sig, more] = token.split(".");
+    if (!payload || !sig || more !== undefined) return "invalid";
+    const key = await crypto.subtle.importKey("raw", b64u(pub.trim()), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    const data = new TextEncoder().encode(`karst1|account|${payload}`);
+    if (!(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, b64u(sig), data))) return "invalid";
+    const p = JSON.parse(new TextDecoder().decode(b64u(payload))) as { exp?: unknown; sub?: unknown };
+    if (typeof p.exp !== "number" || !Number.isFinite(p.exp) || typeof p.sub !== "string" || !p.sub) return "invalid";
+    return p.exp > now ? p.exp : "expired";
+  } catch {
+    return "invalid";
+  }
+}
 
 export class Room {
   constructor(private ctx: DurableObjectState, private env: Env) {
@@ -73,7 +99,7 @@ export class Room {
       const att: Attachment = { role, cid: randomHex(8) };
       this.ctx.acceptWebSocket(ws, ["client", "c:" + att.cid]);
       ws.serializeAttachment(att);
-      ws.send(JSON.stringify({ t: "hello", online: this.host() !== null }));
+      ws.send(JSON.stringify(this.hello(this.host() !== null)));
     }
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
@@ -176,6 +202,20 @@ export class Room {
     return no(404, "not found");
   }
 
+  // What a client is told first. `account` asks it for its token before anything is passed on.
+  private hello(online: boolean): object {
+    return this.env.ACCOUNT_PUB?.trim() ? { t: "hello", online, account: this.env.ACCOUNT_URL?.trim().replace(/\/+$/, "") || true } : { t: "hello", online };
+  }
+
+  // True while a client with a token that has not run out is connected.
+  private subscriber(): boolean {
+    const now = Date.now() / 1000;
+    return this.ctx.getWebSockets("client").some((c) => {
+      const a = c.readyState === 1 ? (c.deserializeAttachment() as Attachment | null) : null;
+      return a?.role === "client" && (a.until ?? 0) > now;
+    });
+  }
+
   private host(): WebSocket | null {
     // Only a socket that is still open counts, and of several the one that signed in last:
     // a host that was stopped abruptly can linger in the list.
@@ -198,7 +238,18 @@ export class Room {
     const att = ws.deserializeAttachment() as Attachment;
 
     if (att.role === "client") {
+      const pub = this.env.ACCOUNT_PUB?.trim();
+      if (pub && msg.t === "account") {
+        // A client may send a fresh token on the same connection whenever its old one runs out.
+        const until = await accountToken(msg.token, pub, Date.now() / 1000);
+        if (typeof until !== "number") return ws.send(JSON.stringify({ t: "account", ok: false, why: until }));
+        ws.serializeAttachment({ ...att, until });
+        return ws.send(JSON.stringify({ t: "account", ok: true, until }));
+      }
       if (msg.t !== "msg") return;
+      if (pub && (att.until ?? 0) <= Date.now() / 1000) {
+        return ws.send(JSON.stringify({ t: "account", ok: false, why: att.until === undefined ? "missing" : "expired" }));
+      }
       const host = this.host();
       if (!host) return ws.send(JSON.stringify({ t: "offline" }));
       host.send(JSON.stringify({ t: "msg", from: att.cid, d: msg.d }));
@@ -219,7 +270,7 @@ export class Room {
       att.at = Date.now();
       ws.serializeAttachment(att);
       ws.send(JSON.stringify({ t: "ready" }));
-      for (const c of this.ctx.getWebSockets("client")) c.send(JSON.stringify({ t: "hello", online: true }));
+      for (const c of this.ctx.getWebSockets("client")) c.send(JSON.stringify(this.hello(true)));
       return;
     }
     if (msg.t === "msg" && typeof msg.to === "string") {
@@ -247,6 +298,8 @@ export class Room {
   private async iceServers(): Promise<unknown[]> {
     const stun = [{ urls: ["stun:stun.cloudflare.com:3478"] }];
     if (!this.env.TURN_KEY_ID || !this.env.TURN_KEY_TOKEN) return stun;
+    // With accounts on, TURN is for subscribers: a host alone gets none.
+    if (this.env.ACCOUNT_PUB?.trim() && !this.subscriber()) return stun;
     try {
       const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${this.env.TURN_KEY_ID}/credentials/generate-ice-servers`, {
         method: "POST",
@@ -271,7 +324,7 @@ export class Room {
     if (att.role === "client") {
       this.host()?.send(JSON.stringify({ t: "gone", from: att.cid }));
     } else if (att.authed) {
-      for (const c of this.ctx.getWebSockets("client")) c.send(JSON.stringify({ t: "hello", online: false }));
+      for (const c of this.ctx.getWebSockets("client")) c.send(JSON.stringify(this.hello(false)));
     }
   }
 }

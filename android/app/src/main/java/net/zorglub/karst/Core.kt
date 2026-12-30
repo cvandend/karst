@@ -135,6 +135,10 @@ data class Host(val id: String, val name: String, val pub: String, val relay: St
 class Store(context: Context) {
     private val prefs = context.getSharedPreferences("karst", Context.MODE_PRIVATE)
 
+    /** The computers whose rows are shown in the list. A computer starts closed. */
+    fun expanded(): Set<String> = prefs.getStringSet("expanded", emptySet())?.toSet() ?: emptySet()
+    fun setExpanded(ids: Set<String>) = prefs.edit().putStringSet("expanded", ids.toSet()).apply()
+
     fun hosts(): List<Host> {
         val arr = JSONArray(prefs.getString("hosts", "[]"))
         return (0 until arr.length()).map { arr.getJSONObject(it) }.map { Host(it.getString("id"), it.getString("name"), it.getString("pub"), it.optString("relay").ifEmpty { LEGACY_RELAY }, it.optBoolean("screen", true)) }
@@ -236,28 +240,86 @@ class Store(context: Context) {
 }
 
 /** The connection to Karst Relay, which passes messages between this phone and one computer. */
-class Relay(relay: String, hostId: String, private val onEvent: (JSONObject) -> Unit, private val onClosed: () -> Unit) {
+class Relay(private val relay: String, hostId: String, private val onEvent: (JSONObject) -> Unit, private val onClosed: () -> Unit) {
     companion object {
         val http: OkHttpClient = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
     }
+
+    // A hosted relay first wants this phone's account token. Whoever opened the relay hears
+    // of the computer only once the relay has taken it, or hears why it did not.
+    private var held: JSONObject? = null
+    private var site = ""
+    private var authed = false
+    private var asking = false
+    private var retried = false
+    @Volatile private var shut = false
+    private var renew: java.util.concurrent.ScheduledFuture<*>? = null
 
     private val socket: WebSocket = http.newWebSocket(
         relayRequest(relay, "client", hostId),
         object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
-                runCatching { JSONObject(text) }.getOrNull()?.let(onEvent)
+                val ev = runCatching { JSONObject(text) }.getOrNull() ?: return
+                synchronized(this@Relay) {
+                    when {
+                        ev.optString("t") == "hello" && ev.has("account") && !authed -> {
+                            held = ev
+                            if (!asking) account(webSocket, ev.optString("account"), 120)
+                        }
+                        ev.optString("t") == "account" -> {
+                            asking = false
+                            val why = ev.optString("why")
+                            if (ev.optBoolean("ok")) {
+                                authed = true
+                                retried = false
+                                // A fresh token goes in a while before this one runs out.
+                                renew?.cancel(false)
+                                val wait = (ev.optLong("until") - System.currentTimeMillis() / 1000 - 300).coerceAtLeast(5)
+                                renew = Account.worker.schedule({ synchronized(this@Relay) { if (!shut) account(webSocket, site, 3600) } }, wait, TimeUnit.SECONDS)
+                                held?.let(onEvent)
+                                held = null
+                            } else if (authed && !retried && (why == "expired" || why == "missing")) {
+                                retried = true
+                                account(webSocket, site, 3600)
+                            } else {
+                                onEvent(JSONObject().put("t", "account").put("ok", false).put("why", why))
+                            }
+                        }
+                        else -> {
+                            if (ev.optString("t") == "hello") Account.notAsked(relay)
+                            onEvent(ev)
+                        }
+                    }
+                }
             }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = onClosed()
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = onClosed()
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { renew?.cancel(false); onClosed() }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { renew?.cancel(false); onClosed() }
         },
     )
+
+    private fun account(webSocket: WebSocket, at: String, minValid: Long) {
+        site = at
+        asking = true
+        Account.worker.execute {
+            val (token, why) = Account.token(at, relay, minValid)
+            if (shut) return@execute
+            if (token != null) {
+                webSocket.send(JSONObject().put("t", "account").put("token", token).toString())
+            } else {
+                synchronized(this) { asking = false }
+                onEvent(JSONObject().put("t", "account").put("ok", false).put("why", why))
+            }
+        }
+    }
 
     fun send(d: JSONObject) {
         socket.send(JSONObject().put("t", "msg").put("d", d).toString())
     }
 
     fun close() {
+        shut = true
+        renew?.cancel(false)
         socket.close(1000, null)
     }
 }
@@ -314,6 +376,7 @@ suspend fun pair(code: String): Host {
                         throw KarstException("The computer isn't online. Please check that Karst is running on it.")
                     }
                     "offline" -> throw KarstException("The computer isn't online. Please check that Karst is running on it.")
+                    "account" -> throw KarstException(Account.text(ev.optString("why")))
                     "msg" -> {
                         val d = ev.getJSONObject("d")
                         if (d.optString("t") == "paired") {

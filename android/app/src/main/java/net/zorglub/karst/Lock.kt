@@ -250,7 +250,7 @@ fun LockScreen(lock: Lock, activity: FragmentActivity, onUnlocked: () -> Unit, o
             verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Icon(KarstIcons.Lock, null, tint = Accent, modifier = Modifier.size(36.dp))
-            Text("Karst is locked", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+            Text("Karst is locked", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
             PinEntry(
                 hint = if (wait > 0) waitText(wait) else notice ?: "Please enter your PIN to open it.",
                 warn = wait > 0 || notice != null,
@@ -367,25 +367,25 @@ fun PinSheet(lock: Lock, job: PinJob, onDone: () -> Unit) {
 private fun PinEntry(hint: String, warn: Boolean, pin: String, onPin: (String) -> Unit, enabled: Boolean, onDone: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
-            hint, color = if (warn) Color(0xFFFFB4A1) else StoneLight, fontSize = 15.sp, lineHeight = 21.sp, textAlign = TextAlign.Center,
+            hint, color = if (warn) Warn else StoneLight, fontSize = 15.sp, lineHeight = 21.sp, textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 8.dp).height(44.dp),
         )
         Row(Modifier.height(28.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             repeat(maxOf(Lock.MIN, pin.length)) { i ->
-                Box(Modifier.size(14.dp).clip(CircleShape).background(if (i < pin.length) Accent else Color(0xFF4A463B)))
+                Box(Modifier.size(14.dp).clip(CircleShape).background(if (i < pin.length) Accent else Line))
             }
         }
         val ready = enabled && pin.length >= Lock.MIN
         Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             listOf("123", "456", "789").forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                    row.forEach { d -> PinKey(enabled, onClick = { if (pin.length < Lock.MAX) onPin(pin + d) }) { Text(d.toString(), fontSize = 26.sp, color = Color.White) } }
+                    row.forEach { d -> PinKey(enabled, onClick = { if (pin.length < Lock.MAX) onPin(pin + d) }) { Text(d.toString(), fontSize = 26.sp, color = Ink) } }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
                 PinKey(enabled && pin.isNotEmpty(), plain = true, onClick = { onPin(pin.dropLast(1)) }) { KeyIcon(KarstIcons.Backspace, "Delete the last digit", StoneLight.copy(alpha = if (enabled && pin.isNotEmpty()) 1f else 0.45f)) }
-                PinKey(enabled, onClick = { if (pin.length < Lock.MAX) onPin(pin + "0") }) { Text("0", fontSize = 26.sp, color = Color.White) }
-                PinKey(ready, color = if (ready) Accent else Color(0xFF34312A), onClick = onDone) { KeyIcon(KarstIcons.Check, "Done", if (ready) Color.Black else StoneLight) }
+                PinKey(enabled, onClick = { if (pin.length < Lock.MAX) onPin(pin + "0") }) { Text("0", fontSize = 26.sp, color = Ink) }
+                PinKey(ready, color = if (ready) Accent else Line, onClick = onDone) { KeyIcon(KarstIcons.Check, "Done", if (ready) OnAccent else StoneLight) }
             }
         }
     }
@@ -395,7 +395,7 @@ private fun PinEntry(hint: String, warn: Boolean, pin: String, onPin: (String) -
 private fun KeyIcon(icon: ImageVector, label: String, tint: Color) = Icon(icon, label, tint = tint, modifier = Modifier.size(28.dp))
 
 @Composable
-private fun PinKey(enabled: Boolean, plain: Boolean = false, color: Color = Color(0xFF34312A), onClick: () -> Unit, content: @Composable () -> Unit) {
+private fun PinKey(enabled: Boolean, plain: Boolean = false, color: Color = Line, onClick: () -> Unit, content: @Composable () -> Unit) {
     Surface(
         color = if (plain) Color.Transparent else color, shape = CircleShape,
         modifier = Modifier.size(68.dp).clip(CircleShape).clickable(enabled = enabled, role = Role.Button, onClick = onClick),

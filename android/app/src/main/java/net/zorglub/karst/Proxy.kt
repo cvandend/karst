@@ -30,6 +30,12 @@ class Proxy(private val services: () -> List<Service>, private val tunnel: (wait
     val secret: String = Crypto.nonce() + Crypto.nonce()
     /** Tells this proxy's question for the password apart from a website's. */
     val realm: String = "karst-" + Crypto.nonce()
+    /**
+     * An empty page this proxy answers itself. The viewer opens it first: the password is asked
+     * for and given there, and the browser then sends it along with every later request. A
+     * page's own background worker cannot be asked, so its requests would be refused otherwise.
+     */
+    val first = "http://karst.invalid/"
 
     private val server = ServerSocket(0, 64, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
     val port: Int get() = server.localPort
@@ -148,7 +154,7 @@ class Proxy(private val services: () -> List<Service>, private val tunnel: (wait
             val headers = lines.drop(1)
             val given = headers.firstOrNull { it.startsWith("proxy-authorization:", ignoreCase = true) }?.substringAfter(':')?.trim() ?: ""
             if (!MessageDigest.isEqual(given.toByteArray(), expected.toByteArray())) {
-                out.write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"$realm\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                out.write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"$realm\"\r\nContent-Type: text/plain\r\nContent-Length: 29\r\nConnection: close\r\n\r\nKarst proxy: no password sent".toByteArray())
                 out.flush()
                 return
             }
@@ -167,6 +173,21 @@ class Proxy(private val services: () -> List<Service>, private val tunnel: (wait
                     val cut = after.indexOfFirst { it == '/' || it == '?' || it == '#' }.let { if (it < 0) after.length else it }
                     val (host, port) = hostPort(after.substring(0, cut).substringAfterLast('@'), 80) ?: return answer(out, 400, "Bad request.")
                     val path = after.substring(cut).substringBefore('#').let { if (it.startsWith("/")) it else "/$it" }
+                    if (host == "karst.invalid") {
+                        out.write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                        out.flush()
+                        return
+                    }
+                    // A site behind a reverse proxy often sends its visitors to its plain address,
+                    // not knowing that it is served securely. When only the secure address of that
+                    // machine is on the list, the page is sent there, as the reverse proxy would.
+                    val listed = services().filter { it.web }.mapNotNull { it.target }
+                    if (port == 80 && (host to 80) !in listed && (host to 443) in listed) {
+                        val name = if (':' in host) "[$host]" else host
+                        out.write("HTTP/1.1 307 Temporary Redirect\r\nLocation: https://$name$path\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                        out.flush()
+                        return
+                    }
                     up = reach(host, port)
                     val kept = headers.filter { h ->
                         val name = h.substringBefore(':').trim().lowercase()

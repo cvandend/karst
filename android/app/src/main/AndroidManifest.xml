@@ -14,6 +14,7 @@
     <!-- Plain http is allowed because a service on a home network rarely has anything else.
          It travels inside the encrypted tunnel to the computer. -->
     <application
+        android:name=".KarstApp"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="Karst"
@@ -27,6 +28,18 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Back from the browser after signing in to a hosted relay's account site. -->
+        <activity
+            android:name=".AccountReturn"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="karst" android:host="account" />
             </intent-filter>
         </activity>
         <service

@@ -72,10 +72,13 @@ fn listing() -> String {
         .map(|s| s.services)
         .unwrap_or_default()
         .into_iter()
-        .filter(|s| service_target(&s.url).is_some())
+        .filter(|s| service_known(&s.url))
         .take(MOST_SERVICES)
         .map(|s| json!({ "id": s.id, "name": s.name, "url": s.url }))
         .collect();
+    // A terminal whose service was taken off the list has nobody to serve.
+    let terminals: Vec<String> = list.iter().filter(|s| service_terminal(s["url"].as_str().unwrap_or("")).is_some()).filter_map(|s| s["id"].as_str().map(String::from)).collect();
+    term::keep_only(&terminals);
     json!({ "t": "svcs", "list": list, "screen": HAS_SCREEN }).to_string()
 }
 
@@ -127,7 +130,7 @@ async fn serve(channel: Channel, shared: Shared) {
                 let Some(v) = talk(&msg) else { continue };
                 match v["t"].as_str().unwrap_or("") {
                     "open" => {
-                        let alive = connection(&channel, &shared, v["id"].as_str().unwrap_or("")).await;
+                        let alive = connection(&channel, &shared, v["id"].as_str().unwrap_or(""), &v).await;
                         // Nothing of that connection is sent after this.
                         say(&channel, json!({ "t": "end" })).await;
                         if !alive {
@@ -159,7 +162,7 @@ async fn until_end(channel: &Channel) -> bool {
 
 /// One connection to a service, from "open" to the device's "end". False when the channel
 /// itself is gone.
-async fn connection(channel: &Channel, shared: &Shared, id: &str) -> bool {
+async fn connection(channel: &Channel, shared: &Shared, id: &str, asked: &Value) -> bool {
     let refuse = |code: &'static str| async move {
         say(channel, json!({ "t": "err", "code": code })).await;
         until_end(channel).await
@@ -170,6 +173,10 @@ async fn connection(channel: &Channel, shared: &Shared, id: &str) -> bool {
     }
     let _counted = Counted(shared.open.clone());
     let service = load_state().ok().and_then(|s| s.services.into_iter().find(|x| x.id == id));
+    if let Some((service, mut spec)) = service.as_ref().and_then(|s| service_terminal(&s.url).map(|t| (s, t))) {
+        spec.dir = service.dir.clone();
+        return terminal(channel, shared, service, &spec, asked).await;
+    }
     let Some((service, (host, port))) = service.and_then(|s| service_target(&s.url).map(|t| (s, t))) else {
         return refuse("unknown").await;
     };
@@ -251,12 +258,95 @@ async fn connection(channel: &Channel, shared: &Shared, id: &str) -> bool {
     alive
 }
 
+/// A device looking at a terminal, from "open" to its "end". The terminal itself stays.
+///
+///   device → computer   {"t":"open","id":…,"cols":…,"rows":…}
+///                       binary                    what is typed
+///                       {"t":"size","cols":…,"rows":…}
+///                       {"t":"kill"}              ends the terminal for good
+///   computer → device   binary                    what the program writes
+///                       {"t":"eof"}               the terminal has ended
+async fn terminal(channel: &Channel, shared: &Shared, service: &Service, spec: &TerminalSpec, asked: &Value) -> bool {
+    let (cols, rows) = term::size_of(asked);
+    let (term, seen, mut out) = match term::attach(&service.id, &service.name, spec, cols, rows) {
+        Ok(found) => found,
+        Err(code) => {
+            say(channel, json!({ "t": "err", "code": code })).await;
+            return until_end(channel).await;
+        }
+    };
+    if shared.seen.lock().unwrap().insert(service.id.clone()) {
+        log!("services: {} opened {}", shared.device, service.name);
+    }
+    // The device's terminal keeps its history differently next to a Windows console.
+    say(channel, json!({ "t": "ok", "os": std::env::consts::OS })).await;
+    // First what was on the screen before, then what comes now.
+    let again = !seen.is_empty();
+    let mut down = {
+        let channel = channel.clone();
+        tokio::spawn(async move {
+            for piece in seen.chunks(CHUNK) {
+                if channel.send(BytesMut::from(piece)).await.is_err() {
+                    return;
+                }
+            }
+            loop {
+                match out.recv().await {
+                    Ok(bytes) if bytes.is_empty() => break,
+                    Ok(bytes) => {
+                        for piece in bytes.chunks(CHUNK) {
+                            if channel.send(BytesMut::from(piece)).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    // A device that cannot keep up misses a piece; the program draws on.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => break,
+                }
+            }
+            say(&channel, json!({ "t": "eof" })).await;
+        })
+    };
+    // A program that fills the screen is asked to draw it once more for the newcomer.
+    if again {
+        term.redraw();
+    }
+    let mut alive = false;
+    while let Some(event) = channel.poll().await {
+        match event {
+            DataChannelEvent::OnMessage(msg) if !msg.is_string => term.keys(&msg.data),
+            DataChannelEvent::OnMessage(msg) => {
+                let Some(v) = talk(&msg) else { continue };
+                match v["t"].as_str().unwrap_or("") {
+                    "size" => {
+                        let (cols, rows) = term::size_of(&v);
+                        term.size(cols, rows);
+                    }
+                    "kill" => term.kill(),
+                    "end" => {
+                        alive = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            DataChannelEvent::OnClose => break,
+            _ => {}
+        }
+    }
+    down.abort();
+    let _ = (&mut down).await;
+    alive
+}
+
 /// One device's use of the services, from its request to the end of its connection.
 pub async fn session(ctx: &Arc<Ctx>, cid: &str, device: &str, device_pub: &[u8], nc: &str, mut rx: mpsc::UnboundedReceiver<Value>) -> Result<()> {
     let servers = ctx.ice_servers().await;
     let ways = ways(&servers).await;
     let patience = ways.patience();
-    let setting_engine = ways.setting_engine();
+    let quantum_safe = nc.starts_with(QUANTUM_SAFE);
+    let setting_engine = ways.setting_engine(quantum_safe);
     let mut config = RTCConfigurationBuilder::new().with_ice_servers(ways.ice);
     if std::env::var("KARST_RELAY").is_ok() {
         config = config.with_ice_transport_policy(rtc::peer_connection::configuration::RTCIceTransportPolicy::Relay);
@@ -305,8 +395,8 @@ async fn run(
     let _ = tokio::time::timeout(patience, gathered).await;
     let offer = pc.local_description().await.ok_or_else(|| anyhow!("no offer"))?;
     let nh = hex::encode(rand::random::<[u8; 16]>());
-    let text = format!("karst1|offer|{nc}|{nh}|{}", hex::encode(Sha256::digest(offer.sdp.as_bytes())));
-    ctx.send_to(cid, json!({ "t": "offer", "sdp": offer.sdp, "ice": servers, "nh": nh, "sig": sign(&ctx.id.key, &text) }));
+    let text = offer_text(nc, &nh, &offer.sdp);
+    ctx.send_to(cid, json!({ "t": "offer", "sdp": offer.sdp, "ice": servers, "nh": nh, "pq": nc.starts_with(QUANTUM_SAFE), "sig": sign(&ctx.id.key, &text) }));
 
     let answer = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
@@ -325,6 +415,9 @@ async fn run(
     if !verify(device_pub, &text, answer["sig"].as_str().unwrap_or("")) {
         bail!("the answer was not signed by the paired device");
     }
+    // Which addresses the device answers with says as much as those it was offered.
+    let theirs = |t: &str| sdp.lines().filter(|l| l.starts_with("a=candidate") && l.contains(&format!(" typ {t}"))).count();
+    log!("answered: {} own address(es), {} public, {} by relay", theirs("host"), theirs("srflx"), theirs("relay"));
     pc.set_remote_description(RTCSessionDescription::answer(sdp)?).await?;
 
     // The control channel: the list goes out when it opens and whenever the device asks.
@@ -405,7 +498,7 @@ async fn run(
             Some(Ev::State(state)) => match state {
                 RTCPeerConnectionState::Connected => {
                     if !connected {
-                        log!("services: {device} is connected");
+                        log!("services: {device} is connected, secured with {}{}", handshake(pc).await, if nc.starts_with(QUANTUM_SAFE) { ", quantum-safe key exchange" } else { "" });
                     }
                     connected = true;
                     lost_since = None;

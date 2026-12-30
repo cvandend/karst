@@ -22,6 +22,7 @@ repository contain the third-party software listed here. This file is generated 
 | ZXing Android Embedded (JourneyApps), ZXing core | as above | Apache-2.0 |
 | stream-webrtc-android (GetStream) | as above | Apache-2.0 |
 | WebRTC native library (`libjingle_peerconnection_so.so`, inside stream-webrtc-android) | as above | BSD-3-Clause, see below |
+| xterm.js and its fit addon (`web/xterm.js`, `web/xterm-fit.js`; the terminal in the app and in the web client) | 5.5.0, 0.10.0 | MIT |
 
 The WebRTC native library itself contains further components under their own licences, among
 them BoringSSL, libvpx, libaom, dav1d, Opus, libyuv, libsrtp, usrsctp/dcSCTP, Abseil, PFFFT and
@@ -88,6 +89,7 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | base64 | 0.22.1 | Apache-2.0 |
 | base64 | 0.23.1 | Apache-2.0 |
 | base64ct | 1.8.3 | Apache-2.0 |
+| bitflags | 1.3.2 | Apache-2.0 |
 | bitflags | 2.13.2 | Apache-2.0 |
 | block-buffer | 0.10.4 | Apache-2.0 |
 | block-buffer | 0.12.3 | Apache-2.0 |
@@ -125,6 +127,7 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | digest | 0.10.7 | Apache-2.0 |
 | digest | 0.11.3 | Apache-2.0 |
 | displaydoc | 0.2.7 | Apache-2.0 |
+| downcast-rs | 1.2.1 | Apache-2.0 |
 | ecdsa | 0.16.9 | Apache-2.0 |
 | elliptic-curve | 0.13.8 | Apache-2.0 |
 | errno | 0.3.15 | Apache-2.0 |
@@ -132,6 +135,7 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | event-listener-strategy | 0.5.4 | Apache-2.0 |
 | fastrand | 2.5.0 | Apache-2.0 |
 | ff | 0.13.1 | Apache-2.0 |
+| filedescriptor | 0.8.3 | MIT |
 | flate2 | 1.1.11 | Apache-2.0 |
 | form_urlencoded | 1.2.3 | Apache-2.0 |
 | futures | 0.3.34 | Apache-2.0 |
@@ -165,6 +169,8 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | idna_adapter | 1.2.2 | Apache-2.0 |
 | inout | 0.2.6 | Apache-2.0 |
 | itoa | 1.0.19 | Apache-2.0 |
+| keccak | 0.2.4 | Apache-2.0 |
+| kem | 0.3.0 | Apache-2.0 |
 | lazy_static | 1.5.1 | Apache-2.0 |
 | libc | 0.2.192 | Apache-2.0 |
 | litemap | 0.8.3 | Unicode-3.0 |
@@ -175,9 +181,12 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | minimal-lexical | 0.2.1 | Apache-2.0 |
 | miniz_oxide | 0.9.1 | Apache-2.0 |
 | mio | 1.2.6 | MIT |
+| ml-kem | 0.3.8 | Apache-2.0 |
+| module-lattice | 0.2.7 | Apache-2.0 |
 | munge | 0.4.7 | MIT |
 | munge_macro | 0.4.7 | MIT |
 | native-tls | 0.2.18 | Apache-2.0 |
+| nix | 0.28.0 | MIT |
 | nix | 0.31.4 | MIT |
 | nom | 7.1.3 | MIT |
 | num-bigint | 0.4.8 | Apache-2.0 |
@@ -194,6 +203,7 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | percent-encoding | 2.3.2 | Apache-2.0 |
 | pin-project-lite | 0.2.19 | Apache-2.0 |
 | pkcs8 | 0.10.2 | Apache-2.0 |
+| portable-pty | 0.9.0 | MIT |
 | potential_utf | 0.1.6 | Unicode-3.0 |
 | powerfmt | 0.2.1 | Apache-2.0 |
 | ppv-lite86 | 0.2.21 | Apache-2.0 |
@@ -216,29 +226,29 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | ring | 0.17.14 | Apache-2.0 AND ISC |
 | rkyv | 0.8.18 | MIT |
 | rkyv_derive | 0.8.18 | MIT |
-| rtc | 0.21.5 | Apache-2.0 |
-| rtc-crypto | 0.21.5 | Apache-2.0 |
-| rtc-datachannel | 0.21.5 | Apache-2.0 |
-| rtc-dtls | 0.21.5 | Apache-2.0 |
-| rtc-ice | 0.21.5 | Apache-2.0 |
-| rtc-interceptor | 0.21.5 | Apache-2.0 |
-| rtc-mdns | 0.21.5 | Apache-2.0 |
-| rtc-media | 0.21.5 | Apache-2.0 |
-| rtc-rtcp | 0.21.5 | Apache-2.0 |
-| rtc-rtp | 0.21.5 | Apache-2.0 |
-| rtc-sctp | 0.21.5 | Apache-2.0 |
-| rtc-sdp | 0.21.5 | Apache-2.0 |
-| rtc-shared | 0.21.5 | Apache-2.0 |
-| rtc-srtp | 0.21.5 | Apache-2.0 |
-| rtc-stun | 0.21.5 | Apache-2.0 |
-| rtc-turn | 0.21.5 | Apache-2.0 |
+| rtc | 0.22.0-alpha.2 | Apache-2.0 |
+| rtc-crypto | 0.22.0-alpha.2 | Apache-2.0 |
+| rtc-datachannel | 0.22.0-alpha.2 | Apache-2.0 |
+| rtc-dtls | 0.22.0-alpha.2 | Apache-2.0 |
+| rtc-ice | 0.22.0-alpha.2 | Apache-2.0 |
+| rtc-interceptor | 0.22.0-alpha.2 | Apache-2.0 |
+| rtc-mdns | 0.22.0-alpha.2 | Apache-2.0 |
+| rtc-media | 0.22.0-alpha.2 | Apache-2.0 |
+| rtc-rtcp | 0.22.0-alpha.2 | Apache-2.0 |
+| rtc-rtp | 0.22.0-alpha.2 | Apache-2.0 |
+| rtc-sctp | 0.22.0-alpha.2 | Apache-2.0 |
+| rtc-sdp | 0.22.0-alpha.2 | Apache-2.0 |
+| rtc-shared | 0.22.0-alpha.2 | Apache-2.0 |
+| rtc-srtp | 0.22.0-alpha.2 | Apache-2.0 |
+| rtc-stun | 0.22.0-alpha.2 | Apache-2.0 |
+| rtc-turn | 0.22.0-alpha.2 | Apache-2.0 |
 | rustc-hash | 2.1.5 | Apache-2.0 |
 | rusticata-macros | 4.1.0 | Apache-2.0 |
 | rustix | 1.1.7 | Apache-2.0 |
 | rustls | 0.23.49 | Apache-2.0 |
 | rustls-pki-types | 1.16.0 | Apache-2.0 |
 | rustls-webpki | 0.103.17 | ISC |
-| sansio | 1.0.1 | Apache-2.0 |
+| sansio | 2.0.0 | Apache-2.0 |
 | schannel | 0.1.31 | MIT |
 | sec1 | 0.7.3 | Apache-2.0 |
 | security-framework | 3.7.0 | Apache-2.0 |
@@ -247,9 +257,14 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | serde_core | 1.0.230 | Apache-2.0 |
 | serde_derive | 1.0.230 | Apache-2.0 |
 | serde_json | 1.0.157 | Apache-2.0 |
+| serial2 | 0.2.41 | Apache-2.0 |
 | sha1 | 0.10.7 | Apache-2.0 |
 | sha1 | 0.11.0 | Apache-2.0 |
 | sha2 | 0.10.9 | Apache-2.0 |
+| sha3 | 0.12.0 | Apache-2.0 |
+| shake | 0.1.0 | Apache-2.0 |
+| shared_library | 0.1.9 | Apache-2.0 |
+| shell-words | 1.1.1 | Apache-2.0 |
 | signal-hook-registry | 1.4.9 | Apache-2.0 |
 | signature | 2.2.0 | Apache-2.0 |
 | simd-adler32 | 0.3.10 | MIT |
@@ -258,8 +273,8 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | smallvec | 1.16.7 | Apache-2.0 |
 | socket2 | 0.6.7 | Apache-2.0 |
 | spki | 0.7.3 | Apache-2.0 |
+| sponge-cursor | 0.1.0 | Apache-2.0 |
 | stable_deref_trait | 1.2.1 | Apache-2.0 |
-| substring | 1.4.5 | Apache-2.0 |
 | subtle | 2.6.1 | BSD-3-Clause |
 | syn | 2.0.119 | Apache-2.0 |
 | syn | 3.0.10 | Apache-2.0 |
@@ -293,7 +308,7 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | utf_types | 1.0.0 | Apache-2.0 |
 | uuid | 1.30.0 | Apache-2.0 |
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 |
-| webrtc | 0.21.5 | Apache-2.0 |
+| webrtc | 0.22.0-alpha.2 | Apache-2.0 |
 | winapi | 0.3.9 | Apache-2.0 |
 | windows | 0.58.0 | Apache-2.0 |
 | windows-core | 0.58.0 | Apache-2.0 |
@@ -307,6 +322,7 @@ crate offers a choice of licences, the one listed is the one Karst uses it under
 | windows-sys | 0.61.2 | Apache-2.0 |
 | windows-targets | 0.52.6 | Apache-2.0 |
 | windows_x86_64_msvc | 0.52.6 | Apache-2.0 |
+| winreg | 0.10.1 | MIT |
 | writeable | 0.6.4 | Unicode-3.0 |
 | x509-parser | 0.18.1 | Apache-2.0 |
 | yasna | 0.6.0 | Apache-2.0 |
@@ -1030,6 +1046,32 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+Applies to: filedescriptor 0.8.3, portable-pty 0.9.0
+
+```
+MIT License
+
+Copyright (c) 2018 Wez Furlong
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 Applies to: generic-array 0.14.9
 
 ```
@@ -1167,7 +1209,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-Applies to: nix 0.31.4
+Applies to: nix 0.28.0, nix 0.31.4
 
 ```
 The MIT License (MIT)
@@ -2195,4 +2237,28 @@ agreement.
 5.4. "Results" means any outcome obtained by computational analysis
 of Data, including for example machine learning models and models'
 insights.
+```
+
+Applies to: winreg 0.10.1
+
+```
+Copyright (c) 2015 Igor Shaula
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 ```

@@ -11,8 +11,8 @@ android {
         applicationId = "net.zorglub.karst"
         minSdk = 28
         targetSdk = 36
-        versionCode = 47
-        versionName = "0.11.3"
+        versionCode = 71
+        versionName = "0.19.3"
         // Where computers are looked for that were paired before pairing codes named their
         // relay. Empty for everyone else: set karst.legacyRelay in ~/.gradle/gradle.properties.
         buildConfigField("String", "LEGACY_RELAY", "\"${providers.gradleProperty("karst.legacyRelay").orNull ?: ""}\"")
@@ -71,3 +71,11 @@ dependencies {
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.webkit)
 }
+
+// The terminal's page is the web client's: xterm.js and Karst's own keys around it.
+val termAssets = tasks.register<Copy>("termAssets") {
+    from("../../web") { include("xterm.js", "xterm.css", "xterm-fit.js", "term.js", "term.css") }
+    into(layout.buildDirectory.dir("termAssets/term"))
+}
+android.sourceSets["main"].assets.srcDir("build/termAssets")
+tasks.named("preBuild") { dependsOn(termAssets) }

@@ -3,11 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<meta name="theme-color" content="#242219">
+<meta name="theme-color" content="#15191e" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f3efe6" media="(prefers-color-scheme: light)">
 <meta name="referrer" content="no-referrer">
 <!-- The relay this page meets a phone at: wss://relay.example. tools/web.py fills it in.
      Left empty, the page asks the server it came from whether that is a relay. -->
 <meta name="karst-relay" content="">
+<meta name="karst-account" content="">
+<meta name="karst-site" content="">
 <title>Karst</title>
 <link rel="icon" href="karst.svg" type="image/svg+xml">
 <link rel="stylesheet" href="karst.css">
@@ -16,12 +19,17 @@
 
 <main id="home">
   <header>
-    <img src="karst.svg" alt="" width="66" height="52">
-    <h1>Karst</h1>
+    <a id="brand">
+      <svg class="logo" viewBox="6 14 88 70" width="66" height="52" aria-hidden="true"><path d="M10 82L34 30L45 43L59 16L90 82Z" fill="var(--rock)"/><path d="M26 63H74" stroke="var(--logo)" stroke-width="7"/><rect x="8" y="52" width="28" height="22" rx="3" fill="var(--logo)"/><rect x="12" y="56" width="20" height="14" rx="1" fill="var(--stone)"/><path d="M18 74H26L29 80H15Z" fill="var(--logo)"/><rect x="64" y="52" width="28" height="22" rx="3" fill="var(--logo)"/><rect x="68" y="56" width="20" height="14" rx="1" fill="var(--stone)"/><path d="M74 74H82L85 80H71Z" fill="var(--logo)"/></svg>
+      <h1>Karst</h1>
+    </a>
+    <a id="account-link" title="Account" aria-label="Account" hidden><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3.2"/><path d="M6.2 18.4 C7.4 16 9.5 15 12 15 C14.5 15 16.6 16 17.8 18.4"/></svg></a>
+    <button id="theme" title="Light or dark" aria-label="Switch between light and dark"><svg class="sun" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg><svg class="moon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg></button>
   </header>
   <p id="unsupported" class="notice warn" hidden>Browser lacks WebRTC or WebCrypto.</p>
   <ul id="hosts"></ul>
   <p id="empty" class="notice" hidden>No computers paired.</p>
+  <p id="account" class="notice" hidden><span></span> <a target="_blank" rel="noopener"></a></p>
   <div class="row home-row">
     <button id="add" class="primary">Add computer</button>
     <button id="logout" hidden>Log out</button>
@@ -58,9 +66,21 @@
   </form>
 </dialog>
 
+<section id="shell" hidden>
+  <header id="shell-bar">
+    <button id="shell-close" data-icon="Close">Close</button>
+    <span id="shell-name"></span>
+    <button id="shell-end" data-icon="Stop">End terminal</button>
+    <button id="shell-full" data-icon="Full" title="Full screen" aria-label="Full screen">Full screen</button>
+  </header>
+  <p id="shell-note" hidden><span id="shell-note-text"></span> <button id="shell-again" hidden></button></p>
+  <div id="shell-screen"></div>
+</section>
+
 <section id="session" hidden>
   <div id="stage">
     <video id="video" autoplay playsinline disablepictureinpicture></video>
+    <svg id="pointer" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" hidden><path d="M4 2 V19 L8.4 15 L11.3 21.5 L14.2 20.2 L11.3 13.8 H17.3 Z"/></svg>
     <textarea id="keys" aria-label="Keyboard" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
   </div>
 
@@ -82,7 +102,6 @@
         <button id="zoom-fit" title="Fit to window">100 %</button>
         <button id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
       </span>
-      <button id="act-cad" data-icon="Keys" hidden>Ctrl + Alt + Del</button>
       <button id="act-keys" data-icon="Keyboard" hidden>Keyboard</button>
       <button id="act-files" data-icon="Folder" hidden>Files</button>
       <button id="act-menu" data-icon="Settings">Settings</button>
@@ -95,6 +114,12 @@
     <label class="field" id="row-screen" hidden>Screen
       <select id="set-screen"></select>
     </label>
+    <label class="field" id="row-pointer" hidden>Pointer
+      <select id="set-pointer">
+        <option value="pad">Trackpad mode</option>
+        <option value="touch">Touch mode</option>
+      </select>
+    </label>
     <label class="field">Quality
       <select id="set-quality">
         <option value="auto">Auto</option>
@@ -106,6 +131,7 @@
     <label class="switch" id="row-clip" hidden><input type="checkbox" id="set-clip"><span>Sync clipboard</span></label>
     <label class="switch"><input type="checkbox" id="set-wall"><span>Hide wallpaper</span></label>
     <hr>
+    <button id="act-cad" hidden>Ctrl + Alt + Del</button>
     <button id="act-lock">Lock computer</button>
     <button id="act-restart">Restart computer</button>
   </aside>

@@ -416,7 +416,7 @@ internal class Transfers(private val context: Context) {
  * Where a file from the computer is written: the phone's Downloads. The file only shows up
  * there once all of it has arrived.
  */
-private class Sink(val stream: OutputStream, private val finish: () -> String, private val remove: () -> Unit) {
+internal class Sink(val stream: OutputStream, private val finish: () -> String, private val remove: () -> Unit) {
     /** The name the file ended up with. */
     var name = ""
 
@@ -677,7 +677,7 @@ internal fun FilesSheet(transfers: Transfers, store: Store, host: Host, sending:
                     modifier = Modifier.weight(1f).padding(start = if (parent != null) 4.dp else 12.dp),
                 )
                 if (browser.loading) CircularProgressIndicator(Modifier.padding(end = 8.dp).size(22.dp), strokeWidth = 2.dp)
-                IconButton(onClick = { sorting = !sorting }) { Icon(KarstIcons.Sort, "Sort the files", tint = if (sorting) Accent else Color.White) }
+                IconButton(onClick = { sorting = !sorting }) { Icon(KarstIcons.Sort, "Sort the files", tint = if (sorting) Accent else Ink) }
             }
             OutlinedTextField(
                 query, { query = it }, singleLine = true,
@@ -692,7 +692,7 @@ internal fun FilesSheet(transfers: Transfers, store: Store, host: Host, sending:
                         val active = sort.removePrefix("-") == key
                         val down = sort.startsWith("-")
                         Surface(
-                            color = if (active) Accent else Color(0xFF34312A), contentColor = if (active) Color.Black else Color.White,
+                            color = if (active) Accent else Line, contentColor = if (active) OnAccent else Ink,
                             shape = RoundedCornerShape(50),
                             modifier = Modifier.clickable {
                                 // The same one again turns it round. A new one starts the way people expect:
@@ -739,7 +739,7 @@ internal fun FilesSheet(transfers: Transfers, store: Store, host: Host, sending:
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val drive = e.dir && e.path.length <= 3
-                        Icon(if (drive) KarstIcons.Drive else if (e.dir) KarstIcons.Folder else KarstIcons.File, null, tint = if (e.dir) Accent else Color.White, modifier = Modifier.size(26.dp))
+                        Icon(if (drive) KarstIcons.Drive else if (e.dir) KarstIcons.Folder else KarstIcons.File, null, tint = if (e.dir) Accent else Ink, modifier = Modifier.size(26.dp))
                         Column(Modifier.weight(1f).padding(start = 18.dp)) {
                             Text(e.name, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                             val about = buildList {

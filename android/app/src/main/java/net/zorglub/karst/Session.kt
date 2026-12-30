@@ -24,16 +24,79 @@ import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
 
+/**
+ * Collects the addresses this device can be reached at, and says when the answer can go out.
+ * The library reports that it is done before it has found any, so that report is not used:
+ * the answer goes once no new address has come for a moment. With a relay on offer it waits a
+ * little longer for the relayed address, the only one that works on many mobile networks.
+ */
+class Addresses(private val main: Handler, private val ready: () -> Unit) {
+    private val found = ArrayList<IceCandidate>()
+    private var relayOffered = false
+    private var began = 0L
+    private val check = Runnable { settle() }
+
+    fun begin(relayOffered: Boolean) {
+        this.relayOffered = relayOffered
+        began = android.os.SystemClock.elapsedRealtime()
+        main.postDelayed(check, QUIET)
+        main.postDelayed({ ready() }, LONGEST)
+    }
+
+    fun add(candidate: IceCandidate) {
+        synchronized(found) { found += candidate }
+        main.removeCallbacks(check)
+        main.postDelayed(check, QUIET)
+    }
+
+    fun all(): List<IceCandidate> = synchronized(found) { found.toList() }
+
+    private fun settle() {
+        val waited = android.os.SystemClock.elapsedRealtime() - began
+        val list = all()
+        val missing = list.isEmpty() || (relayOffered && list.none { " typ relay" in it.sdp })
+        if (missing && waited < FOR_RELAY) main.postDelayed(check, FOR_RELAY - waited) else ready()
+    }
+
+    private companion object {
+        const val QUIET = 350L
+        const val FOR_RELAY = 3_000L
+        const val LONGEST = 4_000L
+    }
+}
+
 /** What libwebrtc needs once per app. */
 object Rtc {
     val egl: EglBase by lazy { EglBase.create() }
+
+    /**
+     * The description with the addresses that were found. This library leaves them out of the
+     * description it hands back, and without them the computer cannot reach a device that is
+     * not on its own network.
+     */
+    fun withAddresses(sdp: String, found: List<IceCandidate>): String {
+        if (found.isEmpty() || sdp.lines().any { it.startsWith("a=candidate:") }) return sdp
+        val out = ArrayList<String>()
+        var section = -1
+        fun close() {
+            if (section < 0) return
+            found.filter { it.sdpMLineIndex == section }.forEach { out += "a=" + it.sdp.trim() }
+            out += "a=end-of-candidates"
+        }
+        for (line in sdp.lines().map { it.trimEnd() }.filter { it.isNotEmpty() }) {
+            if (line.startsWith("m=")) { close(); section++ }
+            out += line
+        }
+        close()
+        return out.joinToString("\r\n") + "\r\n"
+    }
     private var factory: PeerConnectionFactory? = null
 
     // For tests, another setting can be tried without a new build: adb shell setprop debug.karst.trials "..."
     private fun trials(): String {
         val asked = runCatching { Runtime.getRuntime().exec(arrayOf("getprop", "debug.karst.trials")).inputStream.bufferedReader().readText().trim() }.getOrDefault("")
         return when (asked) {
-            "" -> "WebRTC-ForcePlayoutDelay/min_ms:0,max_ms:0/"
+            "" -> "WebRTC-ForcePlayoutDelay/min_ms:0,max_ms:0/WebRTC-EnableDtlsPqc/Enabled/"
             "none" -> ""
             else -> asked
         }
@@ -88,7 +151,12 @@ class Session(
 
     private val main = Handler(Looper.getMainLooper())
     private val hostPub = Crypto.unb64(host.pub)
-    private val nc = Crypto.nonce()
+    // "pq." asks the computer for the post-quantum key exchange. An older one reads a nonce as before.
+    private val nc = "pq." + Crypto.nonce()
+
+    /** True once the computer has confirmed, signed, that it allows only the post-quantum key exchange. */
+    @Volatile var quantumSafe = false
+        private set
     private var nh = ""
     private var relay: Relay? = null
     private var pc: PeerConnection? = null
@@ -224,6 +292,7 @@ class Session(
                 relay?.send(hello)
             }
             "offline" -> if (!wake()) end("${host.name} isn't online right now.")
+            "account" -> end(Account.text(ev.optString("why")))
             "msg" -> {
                 val d = ev.getJSONObject("d")
                 when (d.optString("t")) {
@@ -240,14 +309,20 @@ class Session(
         }
     }
 
+    private val addresses = Addresses(main) { sendAnswer() }
+
     private fun onOffer(d: JSONObject) {
         if (pc != null) return
         val sdp = d.optString("sdp")
         nh = d.optString("nh")
-        val text = "karst1|offer|$nc|$nh|${Crypto.hex(Crypto.sha256(sdp.toByteArray()))}"
+        val safe = d.optBoolean("pq")
+        val text = "karst1|offer|$nc|$nh|${Crypto.hex(Crypto.sha256(sdp.toByteArray()))}" + if (safe) "|pq" else ""
         if (!Crypto.verify(hostPub, text, d.optString("sig"))) return end("The computer's identity could not be confirmed.")
+        quantumSafe = safe
 
-        val config = PeerConnection.RTCConfiguration(iceServers(d.optJSONArray("ice"))).apply {
+        val servers = iceServers(d.optJSONArray("ice"))
+        val relayOffered = servers.any { s -> s.urls.any { it.startsWith("turn") } }
+        val config = PeerConnection.RTCConfiguration(servers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         }
         val conn = Rtc.factory(context).createPeerConnection(config, Observer()) ?: return end("The connection could not be created.")
@@ -262,10 +337,9 @@ class Session(
                         }
                         val desc = SessionDescription(made.type, stereo)
                         conn.setLocalDescription(object : Sdp() {
-                            // The answer goes out once every address has been collected (see
-                            // Observer.onIceGatheringChange), or after four seconds with what we have.
+                            // The answer goes out once the addresses have been collected (see Addresses).
                             override fun onSetSuccess() {
-                                main.postDelayed({ sendAnswer() }, 1_200)
+                                main.post { addresses.begin(relayOffered) }
                             }
                         }, desc)
                     }
@@ -290,8 +364,9 @@ class Session(
     }
 
     private fun sendAnswer() {
-        val sdp = pc?.localDescription?.description ?: return
+        val made = pc?.localDescription?.description ?: return
         if (answered || state != State.CONNECTING) return
+        val sdp = Rtc.withAddresses(made, addresses.all())
         answered = true
         val text = "karst1|answer|$nh|$nc|${Crypto.hex(Crypto.sha256(sdp.toByteArray()))}"
         relay?.send(JSONObject().put("t", "answer").put("sdp", sdp).put("sig", Crypto.sign(text)))
@@ -342,9 +417,7 @@ class Session(
     }
 
     private inner class Observer : PeerConnection.Observer {
-        override fun onIceGatheringChange(s: PeerConnection.IceGatheringState) {
-            if (s == PeerConnection.IceGatheringState.COMPLETE) main.post { sendAnswer() }
-        }
+        override fun onIceGatheringChange(s: PeerConnection.IceGatheringState) {}
 
         override fun onConnectionChange(s: PeerConnection.PeerConnectionState) {
             main.post {
@@ -415,7 +488,7 @@ class Session(
         override fun onSignalingChange(s: PeerConnection.SignalingState) {}
         override fun onIceConnectionChange(s: PeerConnection.IceConnectionState) {}
         override fun onIceConnectionReceivingChange(receiving: Boolean) {}
-        override fun onIceCandidate(candidate: IceCandidate) {}
+        override fun onIceCandidate(candidate: IceCandidate) = addresses.add(candidate)
         override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) {}
         override fun onAddStream(stream: MediaStream) {}
         override fun onRemoveStream(stream: MediaStream) {}

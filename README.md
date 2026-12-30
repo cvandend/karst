@@ -6,11 +6,42 @@
 
 A self-hosted remote desktop powered by WebRTC. Stream your Windows or macOS screen to a browser or Android app with full mouse, keyboard, clipboard, and file transfer support. Hosts (including Linux) can also act as tunnel endpoints—exposing internal HTTP/HTTPS web apps inside the app and forwarding SSH or other TCP services to a local port on your phone. (iOS coming soon.)
 
+Hosts also serve persistent terminals of their own. Everything between host and client is
+end-to-end encrypted, with a post-quantum key exchange in the Android app
+([Encryption](#encryption)). Signalling goes through a small Cloudflare Worker that you deploy
+yourself, without accounts; media takes a direct path, or TURN where there is none.
+
+A hosted relay (paid, with an account) is at [getkarst.net](https://getkarst.net), the hosted web
+client at [app.getkarst.net](https://app.getkarst.net). Neither is needed to run Karst.
+
+<p align="center">
+  <img src="assets/screens/session.webp" width="720" alt="Session in the Android app: a Windows desktop with the toolbar below it">
+</p>
+
+<table align="center">
+  <tr>
+    <th>Hosts and services</th>
+    <th>File transfer</th>
+    <th>Terminal</th>
+  </tr>
+  <tr valign="top">
+    <td><picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/screens/app-dark.webp">
+      <img src="assets/screens/app-light.webp" width="240" alt="Android app: hosts with their services">
+    </picture></td>
+    <td><picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/screens/files-dark.webp">
+      <img src="assets/screens/files-light.webp" width="240" alt="Android app: remote file browser">
+    </picture></td>
+    <td><img src="assets/screens/terminal.webp" width="240" alt="Android app: Claude Code in a terminal on the host"></td>
+  </tr>
+</table>
+
 ## Components
 
 | Component | Path | Stack | Role |
 | --- | --- | --- | --- |
-| `karstd` | `host/` | Rust, Objective-C on macOS | Host daemon: capture, H.264 encode, input injection, file transfer |
+| `karstd` | `host/` | Rust, Objective-C on macOS | Host daemon: capture, H.264 and Opus encode, input injection, file transfer, services, terminals |
 | `karst` | `host/` | Rust | CLI: pairing, relay address, service install, releases |
 | Linux host | `linux/`, `homeassistant/` | Rust (same `karstd`), Docker | Host without a screen: services only. Static binary, Home Assistant add-on |
 | `karst-tray` | `host/` | Rust, Win32 | Windows tray icon (macOS has a menu bar item inside `karstd`) |
@@ -20,8 +51,11 @@ A self-hosted remote desktop powered by WebRTC. Stream your Windows or macOS scr
 
 ## Features
 
+- End-to-end encryption over DTLS and SRTP, keys verified at pairing, X25519MLKEM768 key exchange
+  in the Android app
 - H.264 video with hardware encoding (Media Foundation on Windows, VideoToolbox on macOS) and
   bitrate adaptation from transport-wide congestion control feedback
+- Host audio as Opus, 48 kHz stereo
 - Pointer and touch modes, full keyboard including modifiers and IME text
 - Clipboard sync, file transfer in both directions with a remote file browser
 - Windows: runs as a service, so the lock screen, the sign-in screen and UAC prompts are
@@ -30,13 +64,42 @@ A self-hosted remote desktop powered by WebRTC. Stream your Windows or macOS scr
 - Services: HTTP and HTTPS services on the host's network, listed per host and opened in the
   Android app through the host (allowlist on the host, nothing exposed to the internet); SSH and
   raw TCP services as a loopback port on the phone
+- Persistent terminals on the host (`terminal:claude`, `terminal:` for a shell), shared by all paired
+  devices, in the Android app and the web client, with copy, links and full screen; no SSH server
+  needed
 - Fallback to TURN over TCP and TLS on port 443 where UDP is blocked
 - Signed self-update with automatic rollback
 - App lock with PIN or biometrics; a paired device can enrol further devices
 
-## Tunnels to internal services
+## Encryption
 
-<img src="assets/screens/services.png" width="270" align="right" alt="Android app: hosts with their services">
+Host and client encrypt end to end with DTLS and SRTP. The relay and TURN servers never hold a
+session key. Between the Android app and a current host:
+
+| | Algorithm |
+| --- | --- |
+| Handshake | DTLS 1.3 only |
+| Key exchange | X25519MLKEM768 only: hybrid of X25519 and ML-KEM-768 (FIPS 203), ephemeral per connection |
+| Data channels: input, clipboard, files, services, terminals | `TLS_AES_128_GCM_SHA256` (AES-128-GCM) |
+| Video and audio | `SRTP_AEAD_AES_128_GCM` (AES-128-GCM), keys exported from the DTLS handshake |
+| DTLS certificates | Self-signed ECDSA P-256; the fingerprints are covered by the signatures below |
+| Host and device identity | ECDSA P-256 with SHA-256 over the relay challenge and the offer and answer |
+| Pairing | HMAC-SHA-256 with a one-time 128-bit secret from the QR code |
+| Passing hosts on to another device | AES-256-GCM, 96-bit random nonce, key from the secret in the QR code |
+| Releases | SHA-256 per file, manifest signed with ECDSA P-256 |
+
+- The app asks for the post-quantum exchange in its signed nonce and the host confirms it in the
+  signed offer, so the relay cannot strip it. The host then accepts no other version or group.
+  With a host that predates it, the app falls back to a classical exchange and shows that in the
+  session's details.
+- **Web client:** version, key exchange and ciphers depend on the browser. The host accepts DTLS 1.2
+  and 1.3, with X25519, X25519MLKEM768, P-256 or P-384. It picks AES-128-GCM for SRTP if the browser
+  offers it, and AES-CM with HMAC-SHA1 otherwise.
+- The key exchange is post-quantum, the signatures are not. Recorded traffic stays safe from a
+  later quantum computer; an attacker who has one at the time of the connection could forge an
+  identity.
+
+## Tunnels to internal services
 
 A host keeps an allowlist of services on its network. Paired devices see them under the host
 and reach them through it over the same end-to-end encrypted WebRTC path as a session. Nothing
@@ -48,6 +111,18 @@ to the `host:port` of a listed entry.
 | `http://host[:port][/path]`, `https://…` | Opens in a built-in browser. Requests to the service go through the host; DNS is resolved on the host, so internal names and split-DNS certificates work |
 | `ssh://[user@]host[:22]` | Opens a port on `127.0.0.1` on the phone. "Open SSH client" hands `ssh://[user@]127.0.0.1:port` to an installed SSH app. SFTP and `scp` work over the same port |
 | `tcp://host:port` | Same loopback port, for any other TCP protocol (RDP, VNC, a database) |
+| `terminal:[command]` | A shell on the host itself, in the app's and the web client's own terminal (xterm.js). No SSH server or key. |
+
+A terminal belongs to its service, not to the device: `karstd` keeps it running when the device
+disconnects, and every paired device that opens the service attaches to the same one and gets
+the last 192 kB of output replayed. It ends when its program exits, when a device ends it, when
+the service is removed, or when `karstd` stops (an update included). `terminal:` starts the
+user's shell (`pwsh`/`powershell` on Windows, `$SHELL -l` elsewhere) in their home folder;
+`terminal:claude` starts a command instead. The service's "Start in" folder (`--in`, `dir`) sets
+where. The shell is run by a helper
+(`karstd term`) that owns the pseudo-terminal (ConPTY, or a pty). As a Windows service the
+helper is started with the token of the signed-in user, so a terminal needs someone signed in
+and never runs as SYSTEM.
 
 A loopback port stays open in the background (foreground service with a notification) until
 it is stopped, and keeps the same number per service. It has no authentication of its own: the
@@ -59,8 +134,6 @@ A host does not need a screen for this: the Linux build and the Home Assistant a
 services only. Pull down on the app's home list to fetch changes.
 
 Setup is in [6. Services](#6-services-optional), the wire format in [Services](#services).
-
-<br clear="right">
 
 ## Requirements
 
@@ -75,7 +148,7 @@ Setup is in [6. Services](#6-services-optional), the wire format in [Services](#
 
 Each host has a P-256 key pair. Its relay ID is the first 32 hex digits of the SHA-256 of its
 public key. Pairing transfers the host's public key, a one-time 16-byte secret and the relay
-address to the client in a QR code; the client proves knowledge of the secret with an HMAC and
+address to the client in a QR code; the client proves knowledge of the secret with an HMAC-SHA-256 and
 registers its own P-256 public key (held in the Android Keystore) with the host.
 
 ```
@@ -121,6 +194,8 @@ Notes:
 - All ICE candidates are gathered before the offer and answer are sent (no trickle), so the
   signatures cover them as well.
 - TURN only relays packets that are already encrypted by DTLS/SRTP.
+- The Android app prefixes its nonce with `pq.` to require X25519MLKEM768. The host then signs
+  `karst1|offer|<nc>|<nh>|<sha256(sdp)>|pq` and restricts DTLS to 1.3 and that group.
 - The relay keeps one Durable Object per host ID. It stores no session data. It can observe
   which host IDs are online and the IP addresses of both peers.
 - If the host is offline, the client asks another paired host that reports the same network
@@ -330,7 +405,7 @@ serves the page controls the code that uses the key, so host it yourself.
 #### Coverage
 
 Covered: screen, zoom, sound, mouse, touch, keyboard, clipboard, file transfer (remote file browser
-with search and sorting, drag and drop to send), quality, screen choice, lock, restart, Ctrl+Alt+Del,
+with search and sorting, drag and drop to send), terminals, quality, screen choice, lock, restart, Ctrl+Alt+Del,
 wake-on-LAN through another paired host. A file is written straight to disk where the browser has
 `showSaveFilePicker` (Chromium); elsewhere it is held in memory until it is complete. Not covered:
 single-window mode, passing hosts on to other devices, relays with `RELAY_KEY` (a browser cannot set the
@@ -344,6 +419,8 @@ karst services
 karst services remove 1
 karst services add "NAS shell" ssh://admin@192.168.1.20
 karst services add "Remote Desktop" tcp://192.168.1.30:3389
+karst services add "Shell" terminal:
+karst services add "Claude" terminal:claude --in ~/src/app
 ```
 
 The same list is in the tray menu (Windows) and the menu bar (macOS) under "Services…".
@@ -367,7 +444,7 @@ docker run -d --init --network host -v karst:/data karst
 | Variable | |
 | --- | --- |
 | `KARST_DATA` | State directory (`/data/karst` in the image) |
-| `KARST_OPTIONS` | JSON file applied at start: `{"relay": "wss://…#key", "name": "…", "services": [{"name": "…", "url": "…"}]}`. `services` replaces the stored list |
+| `KARST_OPTIONS` | JSON file applied at start: `{"relay": "wss://…#key", "name": "…", "services": [{"name": "…", "url": "…", "dir": "…"}]}`. `dir` is optional: the folder a terminal starts in. `services` replaces the stored list |
 | `KARST_PAGE` | `address:port` of the pairing page (QR code, paired devices, services). Off when unset |
 | `KARST_PAGE_FROM` | The only source address the page answers |
 
@@ -398,7 +475,7 @@ certificate is for.
 | `karst update` | Check for a release and install it |
 | `karst wake MAC` | Send a Wake-on-LAN packet |
 | `karst services` | List services |
-| `karst services add NAME URL` | Add a service (`http`, `https`, `ssh`, `tcp`) |
+| `karst services add NAME URL [--in FOLDER]` | Add a service (`http`, `https`, `ssh`, `tcp`, `terminal`). `--in`: the folder a terminal starts in |
 | `karst services remove N` | Remove a service |
 | `karst service install \| remove` | Windows service |
 | `karst display install DIR \| remove` | Windows virtual display driver, for hosts without a monitor |
@@ -452,9 +529,9 @@ job has no keystore and signs with the runner's debug key.
 ## Limitations
 
 - Android and web clients only; no iOS app yet
-- Services: Android app only; no downloads or file uploads in a page; no UDP; a sleeping host
-  is not woken for a service; cookies are per origin, not per host; no built-in terminal (an
-  SSH client app is needed)
+- Services: web pages and loopback ports in the Android app only (the web client has terminals);
+  no UDP; a sleeping host is not woken for a service; cookies are per origin, not per host; `ssh://`
+  needs an SSH client app
 - Linux host: no self-update; `aarch64` and `amd64` builds are not published yet
 - One display per session
 - macOS host: no single-window mode, resolution switching, input blocking or screen blanking

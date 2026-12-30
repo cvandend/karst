@@ -93,7 +93,11 @@ fn spawn(recipe: &Recipe, port: u16, low: bool) -> Result<Child> {
         Command::new(ffmpeg)
     };
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
-    cmd.args(recipe.input);
+    // For pictures of the app: KARST_TEST_PICTURE names a still picture to show in place of the test picture.
+    match std::env::var("KARST_TEST_PICTURE") {
+        Ok(picture) if recipe.name == TEST.name => cmd.args(["-re", "-loop", "1", "-framerate", "30", "-i", &picture, "-vf", "scale=1920:1080"]),
+        _ => cmd.args(recipe.input),
+    };
     // ffmpeg cannot follow the connection's speed. Beside the built-in capture's pacing it is
     // therefore held to a rate that any connection takes.
     for arg in recipe.encode {

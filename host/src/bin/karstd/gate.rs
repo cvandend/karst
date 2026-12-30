@@ -1,7 +1,7 @@
 //! Karst without a screen (Linux, the Home Assistant add-on): its settings come from a file,
 //! and a small page pairs devices.
 //!
-//!   KARST_OPTIONS    a JSON file: {"relay": "wss://…#key", "name": "…", "services": [{"name": "…", "url": "…"}]}
+//!   KARST_OPTIONS    a JSON file: {"relay": "wss://…#key", "name": "…", "services": [{"name": "…", "url": "…", "dir": "…"}]}
 //!   KARST_PAGE       where the page listens, such as 172.30.32.1:47823; without it there is no page
 //!   KARST_PAGE_FROM  the only address the page answers (Home Assistant's ingress is 172.30.32.2)
 //!
@@ -39,10 +39,11 @@ pub fn apply_options() {
         let before = std::mem::take(&mut state.services);
         for entry in wanted {
             let (name, url) = (entry["name"].as_str().unwrap_or(""), entry["url"].as_str().unwrap_or(""));
-            match service_new(&state.services, name, url) {
+            let dir = entry["dir"].as_str().unwrap_or("");
+            match service_new(&state.services, name, url, dir) {
                 Ok(mut service) => {
                     // A service that was there keeps its id, and with it its place in the apps.
-                    if let Some(old) = before.iter().find(|o| o.name == service.name && o.url == service.url) {
+                    if let Some(old) = before.iter().find(|o| o.name == service.name && o.url == service.url && o.dir == service.dir) {
                         service.id = old.id.clone();
                     }
                     state.services.push(service);
@@ -209,27 +210,28 @@ fn qr(code: &str) -> String {
 }
 
 const STYLE: &str = r#"
-:root { color-scheme: dark; }
-body { margin: 0; padding: 24px 16px 48px; background: #242219; color: #e0d5b6; font: 15px/1.45 system-ui, sans-serif; }
+:root { color-scheme: dark; --stone: #15191e; --up: #212830; --line: #303944; --soft: #9aa7b5; --ink: #e8edf2; --accent: #e08a5e; --on-accent: #2a1408; --warn: #ffb4a1; }
+@media (prefers-color-scheme: light) { :root { color-scheme: light; --stone: #f3efe6; --up: #fffdf8; --line: #e6dfd0; --soft: #6b6455; --ink: #25221b; --accent: #964e2e; --on-accent: #fff5ee; --warn: #b3261e; } }
+body { margin: 0; padding: 24px 16px 48px; background: var(--stone); color: var(--ink); font: 15px/1.45 system-ui, sans-serif; }
 main { max-width: 460px; margin: 0 auto; }
 h1 { margin: 0; font-size: 22px; }
-h2 { margin: 28px 0 8px; font-size: 13px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: #bdb39a; }
+h2 { margin: 28px 0 8px; font-size: 13px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--soft); }
 p { margin: 6px 0; }
-.dim { color: #bdb39a; }
-.warn { color: #ffb4a1; }
-.card { background: #34312a; border: 1px solid #4a463b; border-radius: 10px; }
-.row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid #4a463b; }
+.dim { color: var(--soft); }
+.warn { color: var(--warn); }
+.card { background: var(--up); border: 1px solid var(--line); border-radius: 10px; }
+.row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--line); }
 .row:first-child { border-top: 0; }
 .row .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .row .dim { font-size: 13px; }
-button, summary { font: inherit; color: #e0d5b6; background: #4a463b; border: 0; border-radius: 8px; padding: 7px 14px; cursor: pointer; }
-button.primary { background: #e0d5b6; color: #000; font-weight: 600; }
+button, summary { font: inherit; color: var(--ink); background: var(--line); border: 0; border-radius: 8px; padding: 7px 14px; cursor: pointer; }
+button.primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 summary { list-style: none; display: inline-block; }
 summary::-webkit-details-marker { display: none; }
 details[open] summary { display: none; }
 form { margin: 0; }
 .qr { display: block; width: 240px; max-width: 100%; margin: 14px auto; border-radius: 8px; }
-input { box-sizing: border-box; width: 100%; font: 12px ui-monospace, monospace; color: #e0d5b6; background: #242219; border: 1px solid #4a463b; border-radius: 8px; padding: 8px; }
+input { box-sizing: border-box; width: 100%; font: 12px ui-monospace, monospace; color: var(--ink); background: var(--stone); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
 .pad { padding: 14px; }
 .again { margin-top: 12px; }
 "#;

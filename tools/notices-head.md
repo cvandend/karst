@@ -22,6 +22,7 @@ repository contain the third-party software listed here. This file is generated 
 | ZXing Android Embedded (JourneyApps), ZXing core | as above | Apache-2.0 |
 | stream-webrtc-android (GetStream) | as above | Apache-2.0 |
 | WebRTC native library (`libjingle_peerconnection_so.so`, inside stream-webrtc-android) | as above | BSD-3-Clause, see below |
+| xterm.js and its fit addon (`web/xterm.js`, `web/xterm-fit.js`; the terminal in the app and in the web client) | 5.5.0, 0.10.0 | MIT |
 
 The WebRTC native library itself contains further components under their own licences, among
 them BoringSSL, libvpx, libaom, dav1d, Opus, libyuv, libsrtp, usrsctp/dcSCTP, Abseil, PFFFT and

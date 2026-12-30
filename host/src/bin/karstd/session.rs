@@ -5,29 +5,25 @@ use super::*;
 pub(super) async fn session(ctx: &Arc<Ctx>, cid: &str, device_pub: &[u8], nc: &str, mut rx: mpsc::UnboundedReceiver<Value>) -> Result<()> {
     let servers = ctx.ice_servers().await;
 
-    let feedback = |typ: &str, parameter: &str| RTCPFeedback { typ: typ.into(), parameter: parameter.into() };
-    let codec = RTCRtpCodec {
-        mime_type: MIME_TYPE_H264.to_owned(),
-        clock_rate: 90000,
-        channels: 0,
-        sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f".to_owned(),
-        rtcp_feedback: vec![feedback("goog-remb", ""), feedback("ccm", "fir"), feedback("nack", ""), feedback("nack", "pli")],
-    };
+    let feedback = |typ: &str, parameter: &str| RTCPFeedback::default().with_typ(typ.into()).with_parameter(parameter.into());
+    let codec = RTCRtpCodec::default()
+        .with_mime_type(MIME_TYPE_H264.to_owned())
+        .with_clock_rate(90000)
+        .with_sdp_fmtp_line("level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f".to_owned())
+        .with_rtcp_feedback(vec![feedback("goog-remb", ""), feedback("ccm", "fir"), feedback("nack", ""), feedback("nack", "pli")]);
     let mut media_engine = MediaEngine::default();
     media_engine.register_codec(
-        RTCRtpCodecParameters { rtp_codec: codec.clone(), payload_type: PAYLOAD_TYPE, ..Default::default() },
+        RTCRtpCodecParameters::default().with_rtp_codec(codec.clone()).with_payload_type(PAYLOAD_TYPE),
         RtpCodecKind::Video,
     )?;
     // Sound has a track of its own. Nothing is sent on it until the phone asks for sound.
-    let sound_codec = RTCRtpCodec {
-        mime_type: MIME_TYPE_OPUS.to_owned(),
-        clock_rate: sound::RATE,
-        channels: 2,
-        sdp_fmtp_line: sound::FMTP.to_owned(),
-        rtcp_feedback: vec![],
-    };
+    let sound_codec = RTCRtpCodec::default()
+        .with_mime_type(MIME_TYPE_OPUS.to_owned())
+        .with_clock_rate(sound::RATE)
+        .with_channels(2)
+        .with_sdp_fmtp_line(sound::FMTP.to_owned());
     media_engine.register_codec(
-        RTCRtpCodecParameters { rtp_codec: sound_codec.clone(), payload_type: sound::PAYLOAD_TYPE, ..Default::default() },
+        RTCRtpCodecParameters::default().with_rtp_codec(sound_codec.clone()).with_payload_type(sound::PAYLOAD_TYPE),
         RtpCodecKind::Audio,
     )?;
     // With the built-in capture the phone reports on every packet, an estimator turns that
@@ -40,10 +36,10 @@ pub(super) async fn session(ctx: &Arc<Ctx>, cid: &str, device_pub: &[u8], nc: &s
         estimate = Some(published);
     }
     let registry = register_default_interceptors(registry, &mut media_engine)?;
-    let registry = registry.with(Slot::from(14_000), feedback::KeyRequests::default());
+    let registry = registry.with(Slot::App.wire_side(1), feedback::KeyRequests::default());
     // For tests: a slow connection, right next to the wire.
     let registry = match line::Line::wanted() {
-        Some(line) => registry.with(Slot::from(500), line),
+        Some(line) => registry.with(Slot::Wire.app_side(1), line),
         None => registry,
     };
     delay::clear();
@@ -55,7 +51,8 @@ pub(super) async fn session(ctx: &Arc<Ctx>, cid: &str, device_pub: &[u8], nc: &s
         log!("ways through: direct{}", if relay { " and by relay" } else { " only" });
     }
     let patience = ways.patience();
-    let setting_engine = ways.setting_engine();
+    let quantum_safe = nc.starts_with(QUANTUM_SAFE);
+    let setting_engine = ways.setting_engine(quantum_safe);
     let mut config = RTCConfigurationBuilder::new().with_ice_servers(ways.ice);
     // KARST_RELAY=1 allows nothing but the relay, to find out whether it works.
     if std::env::var("KARST_RELAY").is_ok() {
@@ -70,11 +67,9 @@ pub(super) async fn session(ctx: &Arc<Ctx>, cid: &str, device_pub: &[u8], nc: &s
         "screen".into(),
         "screen".into(),
         RtpCodecKind::Video,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters { ssrc: Some(ssrc), ..Default::default() },
-            codec,
-            ..Default::default()
-        }],
+        vec![RTCRtpEncodingParameters::default()
+            .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(ssrc))
+            .with_codec(codec)],
     )));
     let sound_ssrc: u32 = rand::random();
     let sound_track = Arc::new(TrackLocalStaticRTP::new(MediaStreamTrack::new(
@@ -82,11 +77,9 @@ pub(super) async fn session(ctx: &Arc<Ctx>, cid: &str, device_pub: &[u8], nc: &s
         "sound".into(),
         "sound".into(),
         RtpCodecKind::Audio,
-        vec![RTCRtpEncodingParameters {
-            rtp_coding_parameters: RTCRtpCodingParameters { ssrc: Some(sound_ssrc), ..Default::default() },
-            codec: sound_codec,
-            ..Default::default()
-        }],
+        vec![RTCRtpEncodingParameters::default()
+            .with_rtp_coding_parameters(RTCRtpCodingParameters::default().with_ssrc(sound_ssrc))
+            .with_codec(sound_codec)],
     )));
     let pc = PeerConnectionBuilder::new()
         .with_configuration(config)
@@ -145,8 +138,8 @@ async fn run(
     let kinds = |t: &str| offer.sdp.lines().filter(|l| l.starts_with("a=candidate") && l.contains(&format!(" typ {t}"))).count();
     log!("offered: {} own address(es), {} public, {} by relay", kinds("host"), kinds("srflx"), kinds("relay"));
     let nh = hex::encode(rand::random::<[u8; 16]>());
-    let text = format!("karst1|offer|{nc}|{nh}|{}", hex::encode(Sha256::digest(offer.sdp.as_bytes())));
-    ctx.send_to(cid, json!({ "t": "offer", "sdp": offer.sdp, "ice": servers, "nh": nh, "sig": sign(&ctx.id.key, &text) }));
+    let text = offer_text(nc, &nh, &offer.sdp);
+    ctx.send_to(cid, json!({ "t": "offer", "sdp": offer.sdp, "ice": servers, "nh": nh, "pq": nc.starts_with(QUANTUM_SAFE), "sig": sign(&ctx.id.key, &text) }));
 
     let answer = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
@@ -165,6 +158,9 @@ async fn run(
     if !verify(device_pub, &text, answer["sig"].as_str().unwrap_or("")) {
         bail!("the answer was not signed by the paired phone");
     }
+    // Which addresses the device answers with says as much as those it was offered.
+    let theirs = |t: &str| sdp.lines().filter(|l| l.starts_with("a=candidate") && l.contains(&format!(" typ {t}"))).count();
+    log!("answered: {} own address(es), {} public, {} by relay", theirs("host"), theirs("srflx"), theirs("relay"));
     pc.set_remote_description(RTCSessionDescription::answer(sdp)?).await?;
 
     // Input and screen information travel over the data channel.
@@ -235,6 +231,9 @@ async fn run(
                     log!("connection: {state}");
                     match state {
                         RTCPeerConnectionState::Connected => {
+                            if !connected {
+                                log!("secured with {}{}", handshake(pc).await, if nc.starts_with(QUANTUM_SAFE) { ", quantum-safe key exchange" } else { "" });
+                            }
                             connected = true;
                             lost_since = None;
                             if video.is_none() {

@@ -5,7 +5,7 @@
 //! library) turns that into a bitrate. The other is the phone saying that it has lost too much
 //! to go on and needs a key frame.
 
-use rtc::interceptor::{Attribute, BandwidthEstimator, EstimatorStats, Interceptor, Packet, PacketReport, StreamInfo, TaggedPacket};
+use rtc::interceptor::{Attribute, BandwidthEstimator, EstimatorStats, Interceptor, Packet, PacketReport, StreamInfo, TaggedInterceptorEvent, TaggedPacket};
 use rtc::rtcp::payload_feedbacks::full_intra_request::FullIntraRequest;
 use rtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
 use rtc::sansio::Protocol;
@@ -212,10 +212,10 @@ pub struct KeyRequests {
     write: VecDeque<TaggedPacket>,
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for KeyRequests {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for KeyRequests {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

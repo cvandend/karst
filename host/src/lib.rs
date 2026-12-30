@@ -130,6 +130,33 @@ pub struct Service {
     pub name: String,
     /// http://host[:port][/path] or https://…
     pub url: String,
+    /// A terminal's folder to start in. Empty: the person's own folder.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dir: String,
+}
+
+/// What a terminal service starts: where, and what. Both may be left out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalSpec {
+    /// The folder the terminal starts in. Empty: the person's own folder.
+    pub dir: String,
+    /// The command it runs. Empty: the person's shell.
+    pub cmd: String,
+}
+
+/// A terminal on this computer itself: `terminal:` for the shell, `terminal:COMMAND` for a
+/// command. The folder it starts in is the service's own `dir`.
+pub fn service_terminal(url: &str) -> Option<TerminalSpec> {
+    let (scheme, rest) = url.trim().split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("terminal") || rest.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    Some(TerminalSpec { dir: String::new(), cmd: rest.trim().to_string() })
+}
+
+/// True for an address Karst can serve.
+pub fn service_known(url: &str) -> bool {
+    service_terminal(url).is_some() || service_target(url).is_some()
 }
 
 /// How many services a computer may offer.
@@ -201,6 +228,21 @@ mod service_tests {
         assert_eq!(super::day(1_798_502_400), "2026-12-29");
         assert_eq!(super::day(1_798_588_799), "2026-12-29");
         assert_eq!(super::day(1_798_761_600), "2027-01-01");
+    }
+
+    #[test]
+    fn terminals() {
+        let t = |u| super::service_terminal(u).map(|s| (s.dir, s.cmd));
+        assert_eq!(t("terminal:"), Some(("".into(), "".into())));
+        assert_eq!(t(" Terminal: claude --resume "), Some(("".into(), "claude --resume".into())));
+        let none: [super::Service; 0] = [];
+        assert_eq!(super::service_new(&none, "Claude", "terminal:claude", " D:\\Work ").unwrap().dir, "D:\\Work");
+        assert!(super::service_new(&none, "NAS", "http://nas", "D:\\Work").is_err());
+        assert_eq!(super::service_new(&none, "NAS", "http://nas", "").unwrap().dir, "");
+        assert_eq!(super::service_new(&none, "Shell", " Terminal ", "").unwrap().url, "terminal:");
+        assert_eq!(t("terminal"), None);
+        assert_eq!(t("http://nas"), None);
+        assert!(super::service_known("terminal:") && super::service_known("http://nas") && !super::service_known("ftp://nas"));
     }
 
     #[test]
@@ -443,14 +485,23 @@ pub fn ask_karstd(request: &str) -> Option<String> {
 // ── Services ──────────────────────────────────────────────────────────────────
 
 /// Checks a new service against the ones there are, and gives it its id.
-pub fn service_new(list: &[Service], name: &str, url: &str) -> Result<Service> {
+/// `dir` is the folder a terminal starts in; it is empty for everything else.
+pub fn service_new(list: &[Service], name: &str, url: &str, dir: &str) -> Result<Service> {
     let name: String = name.chars().filter(|c| !c.is_control()).take(60).collect::<String>().trim().to_string();
-    let url = url.trim().to_string();
+    // "terminal" alone is the shell too; it is kept with its colon, the way the apps know it.
+    let url = if url.trim().eq_ignore_ascii_case("terminal") { "terminal:".to_string() } else { url.trim().to_string() };
+    let dir = dir.trim().to_string();
     if name.is_empty() {
         bail!("the service needs a name");
     }
-    if url.len() > 500 || service_target(&url).is_none() {
-        bail!("the address must look like http://192.168.1.10:8123, https://nas.local, ssh://nas.local or tcp://192.168.1.10:3389");
+    if url.len() > 500 || !service_known(&url) {
+        bail!("the address must look like http://192.168.1.10:8123, https://nas.local, ssh://nas.local or tcp://192.168.1.10:3389, or terminal: for a terminal on this computer (terminal:claude runs a command)");
+    }
+    if !dir.is_empty() && service_terminal(&url).is_none() {
+        bail!("only a terminal has a folder to start in");
+    }
+    if dir.len() > 300 || dir.chars().any(|c| c.is_control()) {
+        bail!("the folder to start in is not understood");
     }
     if list.len() >= MOST_SERVICES {
         bail!("there are {MOST_SERVICES} services already");
@@ -458,13 +509,13 @@ pub fn service_new(list: &[Service], name: &str, url: &str) -> Result<Service> {
     if list.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
         bail!("there is a service called {name} already");
     }
-    Ok(Service { id: hex::encode(rand::random::<[u8; 6]>()), name, url })
+    Ok(Service { id: hex::encode(rand::random::<[u8; 6]>()), name, url, dir })
 }
 
 /// Adds something on this computer's network to what the paired devices may reach.
-pub fn service_add(name: &str, url: &str) -> Result<Service> {
+pub fn service_add(name: &str, url: &str, dir: &str) -> Result<Service> {
     let mut state = load_state()?;
-    let service = service_new(&state.services, name, url)?;
+    let service = service_new(&state.services, name, url, dir)?;
     state.services.push(service.clone());
     save_state(&state)?;
     Ok(service)

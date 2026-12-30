@@ -79,6 +79,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.offset
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -93,16 +97,26 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-internal val Stone = Color(0xFF242219)
-internal val StoneLight = Color(0xFFBDB39A)
-internal val Bar = Color(0xFF18160F)
-private val KeyRow = Color(0xFFE9E4D6)
-internal val Accent = Color(0xFFE0D5B6)
-private val Rock = Color(0xFF964E2E)
+// The strip of keys above the keyboard, light like a keyboard in either look.
+private val KeyRow = Color(0xFFE4E8EC)
+private val Rock = Color(0xFFB85F38)
 
 /** A computer is asked what it offers at most this often. */
 private const val ASK_AGAIN_MS = 60_000L
 private val servicesAsked = HashMap<String, Long>()
+// Where the list of computers was scrolled to, for coming back to it from a session or a service.
+private var listAt = 0
+/** Which computers were at their relay when last asked. Kept for as long as the app runs, so the list shows it at once. */
+private val presence = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+private const val PRESENCE_EVERY_MS = 60_000L
+private val Online = Color(0xFF3FA66B)
+
+private suspend fun askPresence(hosts: List<Host>) = kotlinx.coroutines.coroutineScope {
+    hosts.map { host -> async { host.id to isOnline(host) } }.forEach {
+        val (id, online) = it.await()
+        if (online != null) presence[id] = online
+    }
+}
 
 /** How long a session stays open while Karst is behind another app. */
 private const val AWAY_LIMIT_MS = 5 * 60_000L
@@ -114,7 +128,7 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         // The volume keys set the volume of the computer's sound, also while nothing plays.
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
-        enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
+        Theme.start(this)
         val store = Store(this)
         lock = Lock(this)
         // A fresh start of the app is locked. Coming back to it is decided in onStart.
@@ -124,14 +138,31 @@ class MainActivity : FragmentActivity() {
         }
         secure()
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = Accent, onPrimary = Color.Black, background = Stone, surface = Stone)) {
+            val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+            androidx.compose.runtime.SideEffect { Theme.system = systemDark }
+            val colors = (if (Theme.dark) darkColorScheme() else androidx.compose.material3.lightColorScheme()).copy(
+                primary = Accent, onPrimary = OnAccent, background = Stone, onBackground = Ink, surface = Stone, onSurface = Ink,
+                onSurfaceVariant = StoneLight, surfaceVariant = Line, outline = StoneLight, outlineVariant = Line,
+                surfaceContainerLowest = Stone, surfaceContainerLow = Panel, surfaceContainer = Panel, surfaceContainerHigh = Panel, surfaceContainerHighest = Line,
+                secondaryContainer = Line, onSecondaryContainer = Ink, error = Warn,
+            )
+            MaterialTheme(colorScheme = colors) {
                 var hosts by remember { mutableStateOf(store.hosts()) }
                 var open by remember { mutableStateOf<Host?>(null) }
                 var page by remember { mutableStateOf<Pair<Host, Service>?>(null) }
+                var shell by remember { mutableStateOf<Pair<Host, Service>?>(null) }
                 var settings by remember { mutableStateOf(false) }
                 val host = open
                 val service = page
                 val locked = LockState.locked
+                // The clock and the icons at the top are light on dark, or dark on light. A
+                // session and a page of a service have dark bars in either look.
+                val darkBars = Theme.dark || host != null || service != null || shell != null
+                LaunchedEffect(darkBars) {
+                    val clear = android.graphics.Color.TRANSPARENT
+                    val style = if (darkBars) SystemBarStyle.dark(clear) else SystemBarStyle.light(clear, clear)
+                    enableEdgeToEdge(style, style)
+                }
                 // While Karst is locked only the lock is on screen. A session stays open behind
                 // it, out of sight and out of reach, so it is there again after the PIN.
                 if (host != null) {
@@ -139,13 +170,16 @@ class MainActivity : FragmentActivity() {
                 } else if (service != null) {
                     // A page of a service stays behind the lock too.
                     ServiceScreen(service.first, service.second, store, locked) { page = null }
+                } else if (shell != null) {
+                    // So does a terminal.
+                    shell?.let { TerminalScreen(it.first, it.second, locked) { shell = null } }
                 } else if (locked) {
                     // Nothing to keep.
                 } else if (settings) {
                     SettingsScreen(store, lock, this, onLockChanged = { secure() }) { settings = false }
                 } else {
                     Home(
-                        hosts, store, lock, onOpen = { open = it }, onService = { h, s -> if (s.web) page = h to s }, onSettings = { settings = true }, onLockChanged = { secure() },
+                        hosts, store, lock, onOpen = { open = it }, onService = { h, s -> if (s.terminal) shell = h to s else if (s.web) page = h to s }, onSettings = { settings = true }, onLockChanged = { secure() },
                         onAdd = { store.add(it); hosts = store.hosts() }, onRemove = { Forwards.closeHost(this, it.id); store.remove(it); hosts = store.hosts() },
                     )
                 }
@@ -214,6 +248,16 @@ private fun Home(
             }
         }
     }
+    // Which computers are online, asked again every minute while this list is on screen.
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    LaunchedEffect(hosts, lifecycle) {
+        lifecycle.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            while (true) {
+                askPresence(hosts)
+                kotlinx.coroutines.delay(PRESENCE_EVERY_MS)
+            }
+        }
+    }
     // Pulling the list down asks every computer again, all at once.
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
@@ -221,6 +265,7 @@ private fun Home(
         if (!refreshing) {
             refreshing = true
             scope.launch {
+                launch { askPresence(hosts) }
                 val asked = hosts.map { host ->
                     servicesAsked[host.id] = SystemClock.elapsedRealtime()
                     async(start = kotlinx.coroutines.CoroutineStart.DEFAULT) { host.id to fetchServices(context, host) }
@@ -234,6 +279,12 @@ private fun Home(
             }
         }
     }
+    // Signing in to a hosted relay's account makes the computers reachable: ask them again.
+    var accountSeen by remember { mutableStateOf(Account.email) }
+    LaunchedEffect(Account.email) {
+        if (Account.email.isNotEmpty() && accountSeen.isEmpty()) refresh()
+        accountSeen = Account.email
+    }
     // The lock is offered once, the first time Karst is opened.
     var offer by remember { mutableStateOf(!lock.offered && !lock.on) }
     var choosingPin by remember { mutableStateOf(false) }
@@ -242,6 +293,8 @@ private fun Home(
     var removing by remember { mutableStateOf<Host?>(null) }
     // The SSH or TCP service whose port on this phone is shown.
     var forwarding by remember { mutableStateOf<Pair<Host, Service>?>(null) }
+    // The computers whose rows are shown. The others show their name only.
+    var expanded by remember { mutableStateOf(store.expanded()) }
     // Read here so that the list follows the ports that open and close.
     val ports = Forwards.tick
     // Adding a computer starts with the camera. Going back from it leaves the sheet, where
@@ -253,15 +306,34 @@ private fun Home(
     Box(Modifier.fillMaxSize().background(Stone).safeDrawingPadding()) {
       androidx.compose.material3.pulltorefresh.PullToRefreshBox(isRefreshing = refreshing, onRefresh = refresh, modifier = Modifier.fillMaxSize()) {
         // The space at the bottom keeps the last computer clear of the button.
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 96.dp)) {
+        val scroll = rememberScrollState(listAt)
+        DisposableEffect(Unit) { onDispose { listAt = scroll.value } }
+        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(start = 20.dp, end = 20.dp, bottom = 96.dp)) {
             Row(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 // The mark of the app icon. Its file has room around the mark for the launcher's
                 // shapes, so it is drawn larger than its box, which shows the mark alone.
-                Box(Modifier.padding(end = 10.dp).size(width = 36.dp, height = 30.dp), contentAlignment = Alignment.Center) {
-                    Image(painterResource(R.mipmap.ic_launcher_foreground), null, Modifier.requiredSize(72.dp))
+                Logo(Modifier.padding(end = 10.dp).size(width = 38.dp, height = 30.dp))
+                Text("Karst", color = Ink, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                // From left to right: settings, the account of a hosted relay, light or dark. The same order as on the web.
+                IconButton(onClick = onSettings) { Icon(KarstIcons.Settings, "Settings", tint = Ink, modifier = Modifier.size(28.dp)) }
+                if (Account.site.isNotEmpty()) {
+                    IconButton(onClick = { if (Account.email.isEmpty()) Account.signIn(context) else Account.open(context) }) { Icon(KarstIcons.Account, "Account", tint = Ink, modifier = Modifier.size(28.dp)) }
                 }
-                Text("Karst", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                IconButton(onClick = onSettings) { Icon(KarstIcons.Settings, "Settings", tint = Color.White, modifier = Modifier.size(28.dp)) }
+                IconButton(onClick = { Theme.switch(context) }) { Icon(if (Theme.dark) KarstIcons.Sun else KarstIcons.Moon, if (Theme.dark) "Light mode" else "Dark mode", tint = Ink, modifier = Modifier.size(26.dp)) }
+            }
+            // A hosted relay that this phone has no account or no subscription for.
+            val accountProblem = Account.problem
+            if (Account.site.isNotEmpty() && accountProblem.isNotEmpty()) {
+                val signedOut = accountProblem == "signed-out"
+                Surface(color = Panel, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                    Row(Modifier.fillMaxWidth().clickable { if (signedOut) Account.signIn(context) else Account.open(context) }.padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(if (signedOut) "Sign-in required" else "No subscription", color = Ink, fontSize = 17.sp)
+                            Text(Account.site.substringAfter("://"), color = StoneLight, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(if (signedOut) "Sign in" else "Account", color = Accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
             if (hosts.isEmpty()) {
                 Text(
@@ -271,23 +343,51 @@ private fun Home(
             }
             hosts.forEach { host ->
                 Surface(
-                    color = Color(0xFF34312A), shape = RoundedCornerShape(14.dp),
+                    color = Panel, shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                 ) {
                     Column {
                         val screen = host.id !in blind
-                        Row(Modifier.fillMaxWidth().clickable(enabled = screen) { onOpen(host) }.padding(start = 18.dp, top = 6.dp, bottom = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(if (screen) KarstIcons.Computer else KarstIcons.Gateway, null, tint = Accent, modifier = Modifier.size(28.dp))
-                            Text(host.name, color = Color.White, fontSize = 18.sp, modifier = Modifier.padding(start = 16.dp).weight(1f))
+                        val shown = host.id in expanded
+                        Row(Modifier.fillMaxWidth().clickable {
+                            expanded = if (shown) expanded - host.id else expanded + host.id
+                            store.setExpanded(expanded)
+                        }.padding(start = 18.dp, top = 6.dp, bottom = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            // A green dot: at its relay now. A grey ring: not. Nothing: not known yet.
+                            val online = presence[host.id]
+                            Box {
+                                Icon(if (screen) KarstIcons.Computer else KarstIcons.Gateway, when (online) { true -> "Online"; false -> "Offline"; else -> null }, tint = if (online == false) StoneLight else Accent, modifier = Modifier.size(28.dp))
+                                if (online != null) {
+                                    Box(
+                                        Modifier.align(Alignment.BottomEnd).offset(x = 4.dp, y = 3.dp).size(12.dp).background(Panel, CircleShape).padding(1.5.dp)
+                                            .then(if (online) Modifier.background(Online, CircleShape) else Modifier.border(1.5.dp, StoneLight, CircleShape)),
+                                    )
+                                }
+                            }
+                            Text(host.name, color = Ink, fontSize = 18.sp, modifier = Modifier.padding(start = 16.dp).weight(1f))
+                            Icon(if (shown) KarstIcons.ChevronDown else KarstIcons.ChevronRight, if (shown) "Collapse" else "Expand", tint = StoneLight, modifier = Modifier.size(22.dp))
                             IconButton(onClick = { removing = host }) { Icon(KarstIcons.Remove, "Remove ${host.name}", tint = StoneLight) }
                         }
+                        val offered = if (shown) services[host.id].orEmpty() else emptyList()
+                        // Its screen comes first, a row like any other.
+                        if (shown && screen) {
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+                            Row(Modifier.fillMaxWidth().clickable { onOpen(host) }.padding(start = 21.dp, top = 14.dp, bottom = 14.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(KarstIcons.Computer, null, tint = StoneLight, modifier = Modifier.size(22.dp))
+                                Text("Screen", color = Ink, fontSize = 16.sp, maxLines = 1, modifier = Modifier.padding(start = 19.dp).weight(1f))
+                            }
+                        }
+                        if (shown && !screen && offered.isEmpty()) {
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+                            Text("No services.", color = StoneLight, fontSize = 15.sp, modifier = Modifier.padding(start = 21.dp, top = 14.dp, bottom = 14.dp))
+                        }
                         // What this computer offers on its network, each opened with a tap.
-                        services[host.id].orEmpty().forEach { service ->
-                            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF45413A)))
-                            val port = if (service.web || ports < 0) null else Forwards.find(host.id, service.id)?.port
-                            Row(Modifier.fillMaxWidth().clickable { if (service.web) onService(host, service) else forwarding = host to service }.padding(start = 21.dp, top = 14.dp, bottom = 14.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(if (service.web) KarstIcons.Web else KarstIcons.Terminal, null, tint = if (port != null) Accent else StoneLight, modifier = Modifier.size(22.dp))
-                                Text(service.name, color = Color.White, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 19.dp).weight(1f))
+                        offered.forEach { service ->
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+                            val port = if (service.web || service.terminal || ports < 0) null else Forwards.find(host.id, service.id)?.port
+                            Row(Modifier.fillMaxWidth().clickable { if (service.web || service.terminal) onService(host, service) else forwarding = host to service }.padding(start = 21.dp, top = 14.dp, bottom = 14.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(if (service.web) KarstIcons.Web else if (service.terminal) KarstIcons.Prompt else KarstIcons.Terminal, null, tint = if (port != null) Accent else StoneLight, modifier = Modifier.size(22.dp))
+                                Text(service.name, color = Ink, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 19.dp).weight(1f))
                                 // An open port says where it is.
                                 if (port != null) Text("127.0.0.1:$port", color = StoneLight, fontSize = 13.sp, maxLines = 1)
                             }
@@ -309,7 +409,7 @@ private fun Home(
             },
             icon = { Icon(KarstIcons.Add, null) },
             text = { Text("Add a computer") },
-            containerColor = Accent, contentColor = Color.Black,
+            containerColor = Accent, contentColor = OnAccent,
             modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
         )
     }
@@ -350,15 +450,15 @@ private fun ForwardSheet(host: Host, service: Service, onClose: () -> Unit) {
     val tick = Forwards.tick
     var note by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 28.dp)) {
-        Text(service.name, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        Text(service.name, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
         Text(host.name, color = StoneLight, fontSize = 14.sp, modifier = Modifier.padding(top = 2.dp, bottom = 18.dp))
         if (forward == null) {
-            Text("No local port available.", color = Color(0xFFFFB4A1), fontSize = 15.sp)
+            Text("No local port available.", color = Warn, fontSize = 15.sp)
             return@Column
         }
         val address = "127.0.0.1:${forward.port}"
         Text("Local port", color = StoneLight, fontSize = 13.sp)
-        Text(address, color = Color.White, fontSize = 22.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, modifier = Modifier.padding(top = 2.dp))
+        Text(address, color = Ink, fontSize = 22.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, modifier = Modifier.padding(top = 2.dp))
         val failed = tick >= 0 && forward.phase == TunnelKeeper.Phase.FAILED
         Text(
             when {
@@ -366,7 +466,7 @@ private fun ForwardSheet(host: Host, service: Service, onClose: () -> Unit) {
                 forward.phase == TunnelKeeper.Phase.CONNECTED -> "Connected. Stays active in background until stopped."
                 else -> "Connecting…"
             },
-            color = if (failed) Color(0xFFFFB4A1) else StoneLight, fontSize = 14.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 10.dp),
+            color = if (failed) Warn else StoneLight, fontSize = 14.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 10.dp),
         )
         note?.let { Text(it, color = StoneLight, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp)) }
         Row(Modifier.fillMaxWidth().padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -425,7 +525,7 @@ private fun AddSheet(scanned: String, onPaired: (List<Host>) -> Unit) {
         AlertDialog(
             onDismissRequest = { asking = null },
             title = { Text("Grant access?") },
-            text = { Text("$name gets access to ${if (count == 1) "1 computer" else "$count computers"}.") },
+            text = { Text("$name will get access to ${if (count == 1) "1 computer" else "$count computers"}.") },
             confirmButton = { TextButton(onClick = { asking = null; attempt {
                 grantBrowser(context, code, name)
                 // Done: the sheet goes, and a short notice says who was added.
@@ -929,6 +1029,7 @@ private fun SessionScreen(host: Host, store: Store, locked: Boolean, onExit: () 
                             val shows = now.optInt("behind")
                             if (now.optInt("behind") > 0) add("Each tap shows after about ${if (shows >= 1000) "%.1f s".format(shows / 1000.0) else "$shows ms"}")
                             add("Encoded by ${now.optString("enc")}")
+                            add(if (transfers?.session?.quantumSafe == true) "Post-quantum key exchange (X25519MLKEM768)" else "Classic key exchange")
                         }
                         lines.forEach { Text(it, fontSize = 14.sp, lineHeight = 20.sp, color = StoneLight, modifier = Modifier.padding(horizontal = 24.dp)) }
                     }

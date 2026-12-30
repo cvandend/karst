@@ -197,6 +197,7 @@ suspend fun joinShare(context: Context, code: String): List<Host> {
                         throw KarstException(waiting)
                     }
                     "offline" -> throw KarstException(waiting)
+                    "account" -> throw KarstException(Account.text(ev.optString("why")))
                     "msg" -> {
                         val d = ev.getJSONObject("d")
                         val got = (if (d.optString("t") == "joined") Share.open(secret, d) else null)
@@ -247,6 +248,7 @@ private suspend fun askBrowser(code: String, type: String, what: JSONObject, ans
                         throw KarstException(waiting)
                     }
                     "offline" -> throw KarstException(waiting)
+                    "account" -> throw KarstException(Account.text(ev.optString("why")))
                     "msg" -> {
                         val d = ev.getJSONObject("d")
                         return@withTimeout (if (d.optString("t") == answerType) Share.open(secret, d) else null)
@@ -319,7 +321,7 @@ fun ShareSheet() {
             IconButton(onClick = {
                 (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Karst", code))
                 copied = true
-            }) { Icon(KarstIcons.Copy, "Copy the code", tint = Color.White) }
+            }) { Icon(KarstIcons.Copy, "Copy the code", tint = Ink) }
         }
     }
 }

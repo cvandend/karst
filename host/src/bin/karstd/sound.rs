@@ -79,17 +79,15 @@ pub fn start(track: Arc<TrackLocalStaticRTP>, ssrc: u32) -> Sound {
                 }
                 sent.push_back((sequence, part.data.len() + 12));
             }
-            let header = Header {
-                version: 2,
-                // Marks the first packet after a silence.
-                marker: part.first,
-                payload_type: PAYLOAD_TYPE,
-                sequence_number: sequence,
-                timestamp: part.time,
-                ssrc,
-                ..Default::default()
-            };
-            let _ = track.write_rtp(Packet { header, payload: Bytes::from(part.data) }).await;
+            let mut header = Header::default();
+            header.version = 2;
+            // Marks the first packet after a silence.
+            header.marker = part.first;
+            header.payload_type = PAYLOAD_TYPE;
+            header.sequence_number = sequence;
+            header.timestamp = part.time;
+            header.ssrc = ssrc;
+            let _ = track.write_rtp(Packet::new(header, Bytes::from(part.data))).await;
         }
     });
     Sound { stop }

@@ -114,6 +114,42 @@ const Store = {
   },
 };
 
+// ── Light or dark ───────────────────────────────────────────────────────────
+// As the device has it, until the switch is used; then as chosen, also the next time.
+
+const Theme = {
+  now: () => document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"),
+  set(theme) {
+    if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+  },
+};
+// A hosted copy shares the choice with its site (the karst-site line of the page), when both
+// are on one domain: a cookie of that domain, which the site sets and reads as well.
+const Look = {
+  domain: (() => {
+    try {
+      const site = new URL(document.querySelector('meta[name="karst-site"]')?.content || "").hostname;
+      return site && (location.hostname === site || location.hostname.endsWith(`.${site}`)) ? site : "";
+    } catch { return ""; }
+  })(),
+  get() {
+    return this.domain ? (document.cookie.match(/(?:^|;\s*)karst-look=(light|dark)(?:;|$)/)?.[1] ?? null) : null;
+  },
+  set(theme) {
+    if (this.domain) document.cookie = `karst-look=${theme}; Domain=${this.domain}; Path=/; Max-Age=34560000; Secure; SameSite=Lax`;
+  },
+};
+const showLook = () => { try { Theme.set(Look.get() ?? localStorage.getItem("karst-theme")); } catch {} };
+showLook();
+// Changed on the site in another tab: this one follows when it is looked at again.
+addEventListener("focus", showLook);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) showLook(); });
+$("theme").onclick = () => {
+  Theme.set(Theme.now() === "light" ? "dark" : "light");
+  try { localStorage.setItem("karst-theme", Theme.now()); } catch {}
+  Look.set(Theme.now());
+};
+
 // ── The relay ───────────────────────────────────────────────────────────────
 
 const isRelay = (t) => /^wss?:\/\/\S{2,190}$/.test(t);
@@ -135,13 +171,66 @@ async function forget(host) {
         if (!ev.online) return end(false);
         sent = true;
         relay.send({ t: "forget", pub: myPub, nc, sig });
-      } else if (ev.t === "offline") {
+      } else if (ev.t === "offline" || ev.t === "account") {
         end(false);
       } else if (ev.t === "msg") {
         end(ev.d?.t === "forgotten");
       }
     }, () => end(false));
   });
+}
+
+// ── The account ─────────────────────────────────────────────────────────────
+// A hosted relay passes nothing on before it has a token from its account site, which it
+// names in its first message. The token is fetched with the cookie of that site, so the
+// person signs in there, in a tab of its own. A relay one runs oneself asks for none.
+
+const Account = {
+  tokens: new Map(),
+  /** The site whose notice is on the home screen. */
+  shown: "",
+  ok: (site) => typeof site === "string" && (/^https:\/\/[^\s/?#]{3,200}$/.test(site) || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(site)),
+  /** { token, until } or { why }. */
+  async token(site, minValid = 120) {
+    if (!this.ok(site)) return { why: "unavailable" };
+    const had = this.tokens.get(site);
+    if (had && had.until > Date.now() / 1000 + minValid) return had;
+    try {
+      const r = await fetch(`${site}/v1/token`, { credentials: "include", cache: "no-store" });
+      if (r.status === 401 || r.status === 402) {
+        this.tokens.delete(site);
+        return this.notice(site, r.status === 401 ? "signed-out" : "no-subscription");
+      }
+      const j = r.ok ? await r.json() : null;
+      if (typeof j?.token !== "string" || typeof j.until !== "number") return { why: "unavailable" };
+      const got = { token: j.token, until: j.until };
+      this.tokens.set(site, got);
+      this.notice(site, "");
+      return got;
+    } catch {
+      return { why: "unavailable" };
+    }
+  },
+  notice(site, why) {
+    const p = $("account");
+    this.shown = why ? site : "";
+    p.hidden = !why;
+    p.firstElementChild.textContent = this.text(why);
+    Object.assign(p.lastElementChild, { href: site, textContent: why === "signed-out" ? "Sign in" : "Account" });
+    return { why };
+  },
+  text: (why) => ({ "signed-out": "Sign-in required.", missing: "Sign-in required.", "no-subscription": "No subscription.", expired: "No subscription.", invalid: "Relay rejected the account." })[why] || "Account server unreachable.",
+};
+// Back from the tab where the person signed in: the notice goes once a token is to be had.
+addEventListener("focus", () => { if (Account.shown) Account.token(Account.shown); });
+
+// A hosted copy of this page names its account site and its front page; the logo and an icon
+// lead there. A copy one hosts oneself names neither and shows no links.
+{
+  const named = (name) => document.querySelector(`meta[name="${name}"]`)?.content.trim() || "";
+  const [account, site] = [named("karst-account"), named("karst-site")];
+  if (Account.ok(site)) $("brand").href = site;
+  if (Account.ok(account)) Object.assign($("account-link"), { href: account, hidden: false });
 }
 
 class Relay {
@@ -155,16 +244,58 @@ class Relay {
       setTimeout(onClosed, 0);
       return;
     }
+    this.onEvent = onEvent;
     this.ws.onmessage = (m) => {
-      try { onEvent(JSON.parse(m.data)); } catch {}
+      let ev;
+      try { ev = JSON.parse(m.data); } catch { return; }
+      try { this.onMessage(ev); } catch {}
     };
-    this.ws.onclose = () => { if (!this.shut) onClosed(); };
+    this.ws.onclose = () => { clearTimeout(this.renew); if (!this.shut) onClosed(); };
+  }
+  /** Whoever opened the relay hears of the host only once the relay has taken the token. */
+  onMessage(ev) {
+    if (ev.t === "hello" && ev.account && !this.authed) {
+      this.held = ev;
+      if (!this.asking) this.account(ev.account, 120);
+    } else if (ev.t === "account") {
+      this.asking = false;
+      if (ev.ok) {
+        this.authed = true;
+        this.retried = false;
+        // A fresh token goes in a while before this one runs out.
+        clearTimeout(this.renew);
+        this.renew = setTimeout(() => this.account(this.site, 3600), Math.max(5, ev.until - Date.now() / 1000 - 300) * 1000);
+        const held = this.held;
+        this.held = null;
+        if (held) this.onEvent(held);
+      } else if (this.authed && !this.retried && (ev.why === "expired" || ev.why === "missing")) {
+        this.retried = true;
+        this.account(this.site, 3600);
+      } else {
+        this.onEvent({ t: "account", ok: false, why: ev.why });
+      }
+    } else {
+      this.onEvent(ev);
+    }
+  }
+  async account(site, minValid) {
+    this.site = site;
+    this.asking = true;
+    const got = await Account.token(site, minValid);
+    if (this.shut) return;
+    if (got.token) {
+      if (this.ws.readyState === 1) this.ws.send(JSON.stringify({ t: "account", token: got.token }));
+    } else {
+      this.asking = false;
+      this.onEvent({ t: "account", ok: false, why: got.why });
+    }
   }
   send(d) {
     if (this.ws?.readyState === 1) this.ws.send(JSON.stringify({ t: "msg", d }));
   }
   close() {
     this.shut = true;
+    clearTimeout(this.renew);
     try { this.ws?.close(1000); } catch {}
   }
 }
@@ -205,6 +336,8 @@ async function pair(code, name) {
         relay.send({ t: "pair", pub: myPub, name, mac: b64(await hmac(secret, `karst1|pair|${hostId}|${myPub}`)) });
       } else if (ev.t === "offline") {
         offline();
+      } else if (ev.t === "account") {
+        end(new KarstError(Account.text(ev.why)));
       } else if (ev.t === "msg") {
         if (ev.d?.t !== "paired") return end(new KarstError("Pairing code rejected."));
         const expect = b64(await hmac(secret, `karst1|paired|${hostId}|${myPub}`));
@@ -348,6 +481,8 @@ class Session {
       this.relay.send(hello);
     } else if (ev.t === "hello" || ev.t === "offline") {
       if (!this.wake()) this.end(`${this.host.name} offline.`);
+    } else if (ev.t === "account") {
+      this.end(Account.text(ev.why));
     } else if (ev.t === "msg") {
       const d = ev.d || {};
       if (d.t === "offer") this.onOffer(d);
@@ -555,6 +690,283 @@ class Session {
   }
 }
 
+// ── Terminals ─────────────────────────────────────────────────────────────────
+// A computer's services are reached through a tunnel: a connection of data channels only,
+// asked for like a session. This page uses it for terminals; pages and ports of a service
+// need the app.
+
+class Tunnel {
+  /** on: { state(state, reason), services(list) } */
+  constructor(host, on) {
+    this.host = host;
+    this.on = on;
+    this.state = "connecting";
+    this.nc = nonce();
+    this.nh = "";
+    this.asked = false;
+    this.answered = false;
+  }
+
+  start() {
+    this.timeout = setTimeout(() => this.state === "connecting" && this.end("Host did not answer."), 30000);
+    this.relay = new Relay(this.host.relay, this.host.id, (ev) => this.onRelay(ev), () => {
+      if (this.state === "connecting" && !this.answered) this.end("Relay unreachable.");
+    });
+  }
+
+  async onRelay(ev) {
+    if (this.state !== "connecting") return;
+    if (ev.t === "hello" && ev.online) {
+      if (this.asked) return;
+      this.asked = true;
+      const ask = { t: "tunnel", pub: await Keys.pub(), nc: this.nc, sig: await Keys.sign(`karst1|tunnel|${this.host.id}|${this.nc}`) };
+      const vouch = Store.get("vouch", null);
+      if (vouch && vouch.exp > Date.now() / 1000) ask.vouch = vouch;
+      this.relay.send(ask);
+    } else if (ev.t === "hello" || ev.t === "offline") {
+      this.end(`${this.host.name} offline.`);
+    } else if (ev.t === "account") {
+      this.end(Account.text(ev.why));
+    } else if (ev.t === "msg") {
+      const d = ev.d || {};
+      if (d.t === "offer") this.onOffer(d);
+      else if (d.t === "error") this.end(d.code === "unknown-device" ? `${this.host.name} no longer knows this browser. Remove and pair again.` : d.code === "busy" ? `${this.host.name} busy.` : "Connection failed.");
+    }
+  }
+
+  async onOffer(d) {
+    if (this.pc) return;
+    const sdp = d.sdp || "";
+    this.nh = d.nh || "";
+    const text = `karst1|offer|${this.nc}|${this.nh}|${hex(await sha256(utf8(sdp)))}`;
+    if (!(await verify(unb64(this.host.pub), text, d.sig || ""))) return this.end("Host identity not confirmed.");
+    if (this.state !== "connecting" || this.pc) return;
+    const pc = (this.pc = new RTCPeerConnection({ iceServers: Array.isArray(d.ice) ? d.ice : [] }));
+    pc.ondatachannel = (e) => {
+      const ch = e.channel;
+      if (ch.label !== "svc") return;
+      this.control = ch;
+      ch.onmessage = (m) => {
+        let v;
+        try { v = JSON.parse(m.data); } catch { return; }
+        if (v.t === "svcs" && Array.isArray(v.list)) this.on.services?.(v.list.filter((x) => x && typeof x.id === "string" && typeof x.name === "string" && typeof x.url === "string"), v.screen !== false);
+      };
+    };
+    pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && this.sendAnswer();
+    pc.onconnectionstatechange = () => {
+      const s = pc.connectionState;
+      if (s === "connected") {
+        clearTimeout(this.lostTimer);
+        if (this.state !== "connecting") return;
+        this.state = "connected";
+        clearTimeout(this.timeout);
+        this.relay?.close();
+        this.relay = null;
+        this.on.state("connected");
+      } else if (s === "disconnected") {
+        if (this.state === "connected") {
+          clearTimeout(this.lostTimer);
+          this.lostTimer = setTimeout(() => this.end(LOST), 6000);
+        }
+      } else if (s === "failed") {
+        this.end(this.state === "connected" ? LOST : `Connection to ${this.host.name} failed.`);
+      } else if (s === "closed") {
+        this.end(null);
+      }
+    };
+    try {
+      await pc.setRemoteDescription({ type: "offer", sdp });
+      await pc.setLocalDescription(await pc.createAnswer());
+      setTimeout(() => this.sendAnswer(), 1200);
+    } catch {
+      this.end("Connection set-up failed.");
+    }
+  }
+
+  async sendAnswer() {
+    const sdp = this.pc?.localDescription?.sdp;
+    if (!sdp || this.answered || this.state !== "connecting") return;
+    this.answered = true;
+    const text = `karst1|answer|${this.nh}|${this.nc}|${hex(await sha256(utf8(sdp)))}`;
+    this.relay?.send({ t: "answer", sdp, sig: await Keys.sign(text) });
+  }
+
+  /**
+   * One connection to a service, on a channel of its own.
+   * on: { ok(), err(code), data(bytes), eof() }
+   */
+  open(id, extra, on) {
+    const ch = this.pc.createDataChannel("tcp");
+    ch.binaryType = "arraybuffer";
+    const say = (v) => { try { if (ch.readyState === "open") ch.send(JSON.stringify(v)); } catch {} };
+    ch.onopen = () => say({ t: "open", id, ...extra });
+    ch.onmessage = (m) => {
+      if (typeof m.data !== "string") return on.data(new Uint8Array(m.data));
+      let v;
+      try { v = JSON.parse(m.data); } catch { return; }
+      if (v.t === "ok") on.ok?.(v);
+      else if (v.t === "err") on.err?.(v.code || "");
+      else if (v.t === "eof") on.eof?.();
+    };
+    return {
+      send: (bytes) => { try { if (ch.readyState === "open") ch.send(bytes); } catch {} },
+      say,
+      close: () => say({ t: "end" }),
+    };
+  }
+
+  close() {
+    this.end(null);
+  }
+
+  end(reason) {
+    if (this.state === "ended") return;
+    this.state = "ended";
+    clearTimeout(this.timeout);
+    clearTimeout(this.lostTimer);
+    try { this.relay?.send({ t: "bye" }); } catch {}
+    try { if (this.control?.readyState === "open") this.control.send(JSON.stringify({ t: "bye" })); } catch {}
+    this.relay?.close();
+    const pc = this.pc;
+    this.pc = null;
+    setTimeout(() => { try { pc?.close(); } catch {} }, 200);
+    this.on.state("ended", reason);
+  }
+}
+
+const isTerminal = (service) => /^terminal:/i.test((service.url || "").trim());
+const terminalsOf = (host) => Store.get(`terminals.${host.id}`, []);
+// A computer without a screen (a server) only has services.
+const hasScreen = (host) => Store.get(`screen.${host.id}`, true) !== false;
+
+// Each computer is asked once, when the page opens, which terminals it has.
+const askedTerminals = new Set();
+function learnTerminals(host) {
+  if (askedTerminals.has(host.id) || !window.RTCPeerConnection) return;
+  askedTerminals.add(host.id);
+  const tunnel = new Tunnel(host, {
+    state: () => {},
+    services: (list, screen) => {
+      const now = list.filter(isTerminal).map(({ id, name, url }) => ({ id, name, url }));
+      tunnel.close();
+      if (JSON.stringify(now) === JSON.stringify(terminalsOf(host)) && screen === hasScreen(host)) return;
+      Store.set(`terminals.${host.id}`, now);
+      Store.set(`screen.${host.id}`, screen);
+      if (!$("home").hidden) listHosts();
+    },
+  });
+  tunnel.start();
+}
+
+const shell = { tunnel: null, conn: null, term: null, host: null, service: null, tries: 0, closing: false, retry: 0 };
+
+let termKit = null;
+function loadTermKit() {
+  termKit ??= (async () => {
+    for (const href of ["xterm.css", "term.css"]) document.head.append(Object.assign(document.createElement("link"), { rel: "stylesheet", href }));
+    for (const src of ["xterm.js", "xterm-fit.js", "term.js"]) {
+      await new Promise((ok, no) => document.head.append(Object.assign(document.createElement("script"), { src, onload: ok, onerror: no })));
+    }
+  })();
+  return termKit;
+}
+
+function shellNote(text, action) {
+  $("shell-note").hidden = !text;
+  $("shell-note-text").textContent = text || "";
+  $("shell-again").hidden = !action;
+  $("shell-again").textContent = action || "";
+  $("shell-end").disabled = !!text;
+}
+
+const SHELL_ERRORS = { nobody: "No user signed in.", busy: "Too many terminals.", unknown: "Service removed." };
+
+async function openShell(host, service, again = false) {
+  clearTimeout(shell.retry);
+  shell.tunnel?.close();
+  Object.assign(shell, { host, service, closing: false, conn: null });
+  if (!again) shell.tries = 0;
+  leaveHome();
+  $("home").hidden = true;
+  $("shell").hidden = false;
+  $("shell-name").textContent = `${service.name} — ${host.name}`;
+  shellNote(again ? "Connection lost. Reconnecting…" : "Connecting…");
+  try {
+    await loadTermKit();
+  } catch {
+    termKit = null;
+    return shellNote("Terminal not loaded.", "Retry");
+  }
+  if (shell.closing) return;
+  shell.term ??= KarstTerm($("shell-screen"), {
+    send: (bytes) => shell.conn?.send(bytes),
+    size: (cols, rows) => shell.conn?.say({ t: "size", cols, rows }),
+    paste: navigator.clipboard?.readText ? () => navigator.clipboard.readText().catch(() => "") : undefined,
+    copy: navigator.clipboard?.writeText ? (text) => navigator.clipboard.writeText(text).catch(() => {}) : undefined,
+    open: (address) => { window.open(address, "_blank", "noopener"); },
+  });
+  const term = shell.term;
+  const tunnel = (shell.tunnel = new Tunnel(host, {
+    state: (state, reason) => {
+      if (tunnel !== shell.tunnel) return;
+      if (state === "connected") {
+        shell.tries = 0;
+        // The computer sends what was on the screen: this one starts clean.
+        term.reset();
+        shell.conn = tunnel.open(service.id, { cols: term.cols, rows: term.rows }, {
+          // The size may have changed while the computer was asked.
+          ok: (v) => { term.windows(v?.os === "windows"); shell.conn?.say({ t: "size", cols: term.cols, rows: term.rows }); shellNote(null); term.focus(); },
+          data: (bytes) => term.write(bytes),
+          err: (code) => { shell.conn = null; shellNote(SHELL_ERRORS[code] || "Terminal not started.", "Retry"); },
+          eof: () => { shell.conn = null; shellNote("Terminal ended.", "Start again"); },
+        });
+        return;
+      }
+      shell.conn = null;
+      if (shell.closing || reason === null) return;
+      if (reason === LOST && shell.tries < 4) {
+        shell.tries++;
+        shellNote("Connection lost. Reconnecting…");
+        shell.retry = setTimeout(() => openShell(host, service, true), 1500);
+        return;
+      }
+      shellNote(reason === LOST ? "Connection lost." : reason, "Retry");
+    },
+  }));
+  tunnel.start();
+}
+
+function leaveShell() {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  clearTimeout(shell.retry);
+  shell.closing = true;
+  shell.conn?.close();
+  shell.conn = null;
+  shell.tunnel?.close();
+  shell.tunnel = null;
+  shell.term?.close();
+  shell.term = null;
+  $("shell").hidden = true;
+  $("home").hidden = false;
+  backHome();
+  listHosts();
+}
+
+$("shell-close").onclick = leaveShell;
+// Full screen for the terminal: the same key leaves it again.
+$("shell-full").onclick = () => {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else $("shell").requestFullscreen().catch(() => {});
+};
+$("shell-again").onclick = () => openShell(shell.host, shell.service);
+$("shell-end").onclick = () => {
+  if (shell.conn && confirm("End terminal? Running programs stop.")) shell.conn.say({ t: "kill" });
+};
+// A phone's keyboard covers the page's lower part: the terminal keeps to what is left.
+window.visualViewport?.addEventListener("resize", () => {
+  $("shell").style.height = `${window.visualViewport.height}px`;
+});
+
 // ── Keys ────────────────────────────────────────────────────────────────────
 // Text goes as text, whatever the keyboard layout. Everything else goes as a key, named the
 // way Windows numbers them; a Mac host translates.
@@ -588,6 +1000,9 @@ const ICONS = {
   Remove: ["M4.5 7 H19.5 M9.5 7 V4.5 H14.5 V7", "M6.5 7 L7.5 19.5 H16.5 L17.5 7", "M10.3 10.5 V16 M13.7 10.5 V16"],
   ArrowUp: ["M12 19 V5 M6.5 10.5 L12 5 L17.5 10.5"],
   Close: ["M6 6 L18 18 M18 6 L6 18"],
+  Prompt: ["M5 7 L11 12 L5 17 M13 17.5 H19.5"],
+  Computer: ["M5 5 H19 A2 2 0 0 1 21 7 V14 A2 2 0 0 1 19 16 H5 A2 2 0 0 1 3 14 V7 A2 2 0 0 1 5 5 Z", "M9 20 H15 M12 16 V20"],
+  Stop: ["M7 7 H17 V17 H7 Z"],
 };
 
 /** Turns a button into its icon; what it said becomes what it is called. */
@@ -630,6 +1045,11 @@ function deviceName() {
   return os ? `${browser}, ${os}` : browser;
 }
 
+// The list is found again where it was left, after a session or a terminal.
+let homeAt = 0;
+function leaveHome() { if (!$("home").hidden) homeAt = window.scrollY; }
+function backHome() { requestAnimationFrame(() => window.scrollTo(0, homeAt)); }
+
 function listHosts() {
   const list = $("hosts");
   list.replaceChildren();
@@ -638,8 +1058,17 @@ function listHosts() {
   $("logout").hidden = hosts.length === 0;
   for (const host of hosts) {
     const li = document.createElement("li");
-    const open = Object.assign(document.createElement("button"), { className: "open", textContent: host.name });
-    open.onclick = () => connect(host);
+    // The name opens and closes the computer's rows. A computer starts closed.
+    const shown = Store.get("expanded", []).includes(host.id);
+    const open = Object.assign(document.createElement("button"), { className: "open" });
+    open.setAttribute("aria-expanded", String(shown));
+    open.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${shown ? "M6.5 9.5 L12 15 L17.5 9.5" : "M9.5 6.5 L15 12 L9.5 17.5"}"/></svg>`;
+    open.append(Object.assign(document.createElement("span"), { textContent: host.name }));
+    open.onclick = () => {
+      const all = Store.get("expanded", []).filter((id) => id !== host.id);
+      Store.set("expanded", shown ? all : [...all, host.id]);
+      listHosts();
+    };
     const remove = Object.assign(document.createElement("button"), { className: "remove", title: `Remove ${host.name}` });
     iconButton(remove, "Remove");
     remove.onclick = () => {
@@ -650,7 +1079,22 @@ function listHosts() {
       listHosts();
     };
     li.append(open, remove);
+    const row = (icon, name, act) => {
+      const go = Object.assign(document.createElement("button"), { className: "service" });
+      go.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icon.map((d) => `<path d="${d}"/>`).join("")}</svg>`;
+      go.append(Object.assign(document.createElement("span"), { textContent: name }));
+      go.onclick = act;
+      li.append(go);
+    };
+    // Its screen comes first, a row like any other.
+    if (shown && hasScreen(host)) row(ICONS.Computer, "Screen", () => connect(host));
+    if (shown && !hasScreen(host) && !terminalsOf(host).length) li.append(Object.assign(document.createElement("p"), { className: "none", textContent: "No terminals." }));
+    // Its terminals, each opened with a click.
+    for (const service of shown ? terminalsOf(host) : []) {
+      row(ICONS.Prompt, service.name, () => openShell(host, service));
+    }
     list.append(li);
+    learnTerminals(host);
   }
 }
 
@@ -738,6 +1182,7 @@ function connect(host, again = false) {
   ui.closing = false;
   ui.can = new Set();
   if (!again) { ui.tries = 0; ui.pan = { x: 0.5, y: 0.5 }; setZoom(1); }
+  leaveHome();
   $("home").hidden = true;
   $("session").hidden = false;
   $("menu").hidden = true;
@@ -788,6 +1233,7 @@ function leave() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   $("session").hidden = true;
   $("home").hidden = false;
+  backHome();
   listHosts();
 }
 
@@ -803,6 +1249,8 @@ function onHost(msg) {
   if (msg.t === "scr") {
     ui.can = new Set(msg.can || []);
     ui.screen = { w: msg.w | 0, h: msg.h | 0 };
+    // The trackpad's pointer starts in the middle of a screen it has not been on.
+    if (!pad.at || pad.w !== ui.screen.w || pad.h !== ui.screen.h) Object.assign(pad, { at: { x: ui.screen.w >> 1, y: ui.screen.h >> 1 }, w: ui.screen.w, h: ui.screen.h });
     $("act-cad").hidden = !ui.can.has("cad");
     $("act-files").hidden = !ui.can.has("files");
     $("row-sound").hidden = !ui.can.has("sound");
@@ -847,6 +1295,7 @@ function layout() {
   // What does not fit is moved by the pan; what fits sits in the middle.
   const place = (room, size, pan) => (size > room ? -(size - room) * pan : (room - size) / 2);
   Object.assign(video.style, { width: `${cw}px`, height: `${ch}px`, left: `${place(sw, cw, ui.pan.x)}px`, top: `${place(sh, ch, ui.pan.y)}px` });
+  placePointer();
 }
 
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
@@ -951,7 +1400,7 @@ $("bar-grip").onclick = () => {
   else { clearTimeout(barTimer); bar.classList.add("shut"); $("menu").hidden = true; }
   back();
 };
-$("act-cad").onclick = () => { ui.session?.send({ t: "act", a: "cad" }); back(); };
+$("act-cad").onclick = () => { ui.session?.send({ t: "act", a: "cad" }); $("menu").hidden = true; back(); };
 $("act-lock").onclick = () => { ui.session?.send({ t: "act", a: "lock" }); $("menu").hidden = true; back(); };
 $("act-restart").onclick = () => {
   if (confirm(`Restart ${ui.host.name}?`)) ui.session?.send({ t: "act", a: "restart" });
@@ -971,6 +1420,8 @@ document.addEventListener("fullscreenchange", () => {
   const label = document.fullscreenElement ? "Exit full screen" : "Full screen";
   $("act-full").title = label;
   $("act-full").setAttribute("aria-label", label);
+  $("shell-full").title = label;
+  $("shell-full").setAttribute("aria-label", label);
   if (!document.fullscreenElement) navigator.keyboard?.unlock?.();
   layout();
 });
@@ -1230,11 +1681,16 @@ function at(e) {
 }
 
 let pending = null;
+/** Sends the move that was waiting for the next picture, if one is. */
+function flush() {
+  if (pending) ui.session?.send({ t: "mv", ...pending, n: ++ui.moves });
+  pending = null;
+}
 function move(e) {
   const p = at(e);
   if (!p) return;
   // One move for each picture the browser draws is as many as anyone can see.
-  if (!pending) requestAnimationFrame(() => { ui.session?.send({ t: "mv", ...pending, n: ++ui.moves }); pending = null; });
+  if (!pending) requestAnimationFrame(flush);
   pending = p;
 }
 function moveNow(e) {
@@ -1242,12 +1698,65 @@ function moveNow(e) {
   if (p) ui.session?.send({ t: "mv", ...p, n: ++ui.moves });
   pending = pending && p;
 }
-const button = (b, d) => ui.session?.send({ t: "btn", b, d });
+// A button goes down or up where the pointer is by now, not where it was a picture ago.
+const button = (b, d) => { flush(); ui.session?.send({ t: "btn", b, d }); };
 const BUTTONS = ["l", "m", "r"];
 
 const fingers = new Map();
 let press = null;
 let pinch = null;
+
+// On a touch screen there are two ways to work the mouse. Trackpad mode: the finger moves a
+// pointer drawn on the picture, as on a laptop, and a tap clicks where that pointer is. Touch
+// mode: a tap clicks where the finger is.
+const pad = { on: Store.get("trackpad", true), at: null, w: 0, h: 0, lastTap: 0, lastAt: null };
+const trackpad = () => touch && pad.on;
+
+function placePointer() {
+  const el = $("pointer");
+  // An SVG element has no hidden of its own: the attribute does it.
+  const shown = !!(trackpad() && ui.session && pad.at && ui.screen.w);
+  el.toggleAttribute("hidden", !shown);
+  if (!shown) return;
+  const [box, room] = [video.getBoundingClientRect(), stage.getBoundingClientRect()];
+  const x = box.left - room.left + (pad.at.x / ui.screen.w) * box.width;
+  const y = box.top - room.top + (pad.at.y / ui.screen.h) * box.height;
+  // The tip of the arrow is at 4, 2 of its drawing.
+  el.style.transform = `translate(${x - 4}px, ${y - 2}px)`;
+}
+
+// The choice is in the settings, and only on a touch screen: a mouse has its own pointer.
+$("row-pointer").hidden = !touch;
+$("set-pointer").value = pad.on ? "pad" : "touch";
+$("set-pointer").onchange = (e) => { pad.on = e.target.value === "pad"; Store.set("trackpad", pad.on); placePointer(); };
+
+const sendPad = () => {
+  if (!pending) requestAnimationFrame(flush);
+  pending = { x: Math.round(pad.at.x), y: Math.round(pad.at.y) };
+};
+
+/** Moves the trackpad's pointer as far on the glass as the finger went. */
+function padMove(dx, dy) {
+  const box = video.getBoundingClientRect();
+  if (!box.width || !ui.screen.w || !pad.at) return;
+  pad.at.x = Math.min(ui.screen.w - 1, Math.max(0, pad.at.x + (dx / box.width) * ui.screen.w));
+  pad.at.y = Math.min(ui.screen.h - 1, Math.max(0, pad.at.y + (dy / box.height) * ui.screen.h));
+  sendPad();
+  // Zoomed in, the picture moves along so that the pointer stays in the middle part of the window.
+  const room = stage.getBoundingClientRect();
+  const keep = (at, start, size, space, pan) => {
+    const over = size - space;
+    if (over <= 0) return pan;
+    const [lo, hi] = [space * 0.3, space * 0.7];
+    const now = start + at * size;
+    return clamp01(pan + (now < lo ? now - lo : now > hi ? now - hi : 0) / over);
+  };
+  ui.pan.x = keep(pad.at.x / ui.screen.w, box.left - room.left, box.width, room.width, ui.pan.x);
+  ui.pan.y = keep(pad.at.y / ui.screen.h, box.top - room.top, box.height, room.height, ui.pan.y);
+  layout();
+}
+
+const click = (b) => { button(b, true); button(b, false); };
 
 stage.addEventListener("pointerdown", (e) => {
   if (!ui.session) return;
@@ -1261,9 +1770,16 @@ stage.addEventListener("pointerdown", (e) => {
     if (BUTTONS[e.button]) button(BUTTONS[e.button], true);
     return;
   }
-  // A finger: one taps or drags, a long press is the right button, two scroll.
   fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (fingers.size === 1) {
+  if (fingers.size === 1 && trackpad()) {
+    // A finger: it moves the pointer, a tap clicks, a long press is the right button, and a
+    // second tap that stays down holds the left button for a drag.
+    const again = pad.lastAt && e.timeStamp - pad.lastTap < 300 && Math.hypot(e.clientX - pad.lastAt.x, e.clientY - pad.lastAt.y) < 40;
+    press = { pad: true, moved: false, done: false, hold: !!again, start: e.timeStamp, two: false, timer: 0 };
+    if (again) button("l", true);
+    else press.timer = setTimeout(() => { if (press && !press.moved) { press.done = true; click("r"); navigator.vibrate?.(15); } }, 550);
+  } else if (fingers.size === 1) {
+    // A finger: one taps or drags, a long press is the right button, two scroll.
     moveNow(e);
     button("l", true);
     press = { moved: false, timer: setTimeout(() => {
@@ -1276,8 +1792,9 @@ stage.addEventListener("pointerdown", (e) => {
   } else {
     if (press) {
       clearTimeout(press.timer);
-      button("l", false);
-      press = null;
+      if (!press.pad || press.hold) button("l", false);
+      // In trackpad mode two fingers that only tap are the right button.
+      press = press.pad && !press.done ? { pad: true, two: true, done: false, start: press.start, timer: 0 } : null;
     }
     // Two fingers: apart or together zooms, side by side scrolls. Which, the first moves tell.
     const [a, b] = [...fingers.values()];
@@ -1291,7 +1808,17 @@ stage.addEventListener("pointermove", (e) => {
   if (e.pointerType !== "touch") { follow(e); return move(e); }
   const was = fingers.get(e.pointerId);
   if (!was) return;
-  if (fingers.size === 1) {
+  if (fingers.size === 1 && press?.pad && !press.two) {
+    if (!press.moved && Math.hypot(e.clientX - was.x, e.clientY - was.y) > 8) {
+      press.moved = true;
+      clearTimeout(press.timer);
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      return;
+    }
+    if (!press.moved || press.done) return;
+    padMove(e.clientX - was.x, e.clientY - was.y);
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  } else if (fingers.size === 1) {
     if (press && Math.hypot(e.clientX - was.x, e.clientY - was.y) > 8) { press.moved = true; clearTimeout(press.timer); }
     if (press) move(e);
   } else if (pinch) {
@@ -1324,6 +1851,21 @@ function up(e) {
     return;
   }
   fingers.delete(e.pointerId);
+  const tapped = e.type === "pointerup";
+  if (press?.pad) {
+    clearTimeout(press.timer);
+    if (press.two) {
+      // The first of two fingers to leave decides it; the second has nothing left to do.
+      if (tapped && pinch && !pinch.mode && e.timeStamp - press.start < 350) click("r");
+      press = null;
+    } else {
+      if (press.hold) { button("l", false); pad.lastTap = 0; }
+      else if (tapped && !press.moved && !press.done) { click("l"); pad.lastTap = e.timeStamp; pad.lastAt = { x: e.clientX, y: e.clientY }; }
+      press = null;
+    }
+    pinch = null;
+    return;
+  }
   pinch = null;
   if (press) { clearTimeout(press.timer); button("l", false); press = null; }
 }

@@ -1,0 +1,32 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content">
+<link rel="stylesheet" href="xterm.css">
+<link rel="stylesheet" href="term.css">
+<style>html, body { margin: 0; height: 100%; background: #0e1115; overflow: hidden; }</style>
+</head>
+<body>
+<script src="xterm.js"></script>
+<script src="xterm-fit.js"></script>
+<script src="term.js"></script>
+<script>
+// The app is on the other side: KarstApp takes what is typed, feed() shows what comes back.
+const unb64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+const b64 = (bytes) => { let s = ""; for (const b of bytes) s += String.fromCharCode(b); return btoa(s); };
+const term = KarstTerm(document.body, {
+  send: (bytes) => KarstApp.keys(b64(bytes)),
+  size: (cols, rows) => KarstApp.size(cols, rows),
+  paste: async () => KarstApp.paste(),
+  copy: (text) => KarstApp.copy(text),
+  open: (address) => KarstApp.open(address),
+});
+window.feed = (text) => term.write(unb64(text));
+window.fresh = (windows) => { term.windows(!!windows); term.reset(); };
+window.say = (text) => term.say(text);
+window.keyboard = () => term.focus();
+KarstApp.ready(term.cols, term.rows);
+</script>
+</body>
+</html>

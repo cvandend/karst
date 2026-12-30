@@ -5,7 +5,7 @@
 //! lost, up to two seconds' worth, and only then packets are dropped. It sits next to the
 //! wire, below the pacing and the estimator, so both see it as the connection itself.
 
-use rtc::interceptor::{Interceptor, Packet, StreamInfo, TaggedPacket};
+use rtc::interceptor::{Interceptor, Packet, StreamInfo, TaggedInterceptorEvent, TaggedPacket};
 use rtc::sansio::Protocol;
 use rtc::shared::error::Error;
 use std::collections::VecDeque;
@@ -44,10 +44,10 @@ impl Line {
     }
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for Line {
+impl Protocol<TaggedPacket, TaggedPacket, TaggedInterceptorEvent> for Line {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
-    type Eout = ();
+    type Eout = TaggedInterceptorEvent;
     type Error = Error;
     type Time = Instant;
 

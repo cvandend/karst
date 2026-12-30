@@ -618,6 +618,7 @@ static NSImage *karst_mark(void) {
     NSTableView *_table;
     NSTextField *_name;
     NSTextField *_url;
+    NSTextField *_dir;
     NSButton *_remove;
     // The paired devices window: who may connect to this Mac.
     NSWindow *_devicesWindow;
@@ -778,7 +779,8 @@ static NSImage *karst_mark(void) {
         [_servicesWindow makeFirstResponder:name.length ? _url : _name];
         return;
     }
-    NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"name": name, @"url": url} options:0 error:nil];
+    NSString *dir = [_dir.stringValue stringByTrimmingCharactersInSet:blank];
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"name": name, @"url": url, @"dir": dir} options:0 error:nil];
     NSString *reply = [self ask:[@"service-add " stringByAppendingString:[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]]];
     if (!reply || [reply hasPrefix:@"error"]) {
         [self problem:reply];
@@ -786,6 +788,7 @@ static NSImage *karst_mark(void) {
     }
     _name.stringValue = @"";
     _url.stringValue = @"";
+    _dir.stringValue = @"";
     [self reloadServices];
     [_servicesWindow makeFirstResponder:_name];
 }
@@ -828,6 +831,9 @@ static NSImage *karst_mark(void) {
     id service = row < (NSInteger)rows.count ? rows[row] : nil;
     id value = [service isKindOfClass:NSDictionary.class] ? service[column.identifier] : nil;
     label.stringValue = [value isKindOfClass:NSString.class] ? value : @"";
+    // A terminal's folder to start in follows its address.
+    id dir = table == _table && [column.identifier isEqualToString:@"url"] && [service isKindOfClass:NSDictionary.class] ? service[@"dir"] : nil;
+    if ([dir isKindOfClass:NSString.class] && [dir length]) label.stringValue = [NSString stringWithFormat:@"%@  in %@", label.stringValue, dir];
     return label;
 }
 
@@ -975,7 +981,9 @@ static NSImage *karst_mark(void) {
         _name.placeholderString = @"Home Assistant";
         _url = [NSTextField textFieldWithString:@""];
         _url.placeholderString = @"http://192.168.1.10:8123";
-        NSTextField *hint = [NSTextField labelWithString:@"http://, https://, ssh:// or tcp://host:port"];
+        NSTextField *hint = [NSTextField labelWithString:@"http://, https://, ssh:// or tcp://host:port\nterminal: or terminal:command"];
+        _dir = [NSTextField textFieldWithString:@""];
+        _dir.placeholderString = @"Terminal folder, optional";
         hint.textColor = NSColor.secondaryLabelColor;
         hint.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
         NSButton *add = [NSButton buttonWithTitle:@"Add" target:self action:@selector(addService:)];
@@ -984,6 +992,7 @@ static NSImage *karst_mark(void) {
             @[[NSTextField labelWithString:@"Name"], _name],
             @[[NSTextField labelWithString:@"Address"], _url],
             @[NSGridCell.emptyContentView, hint],
+            @[[NSTextField labelWithString:@"Start in"], _dir],
             @[NSGridCell.emptyContentView, add],
         ]];
         grid.rowSpacing = 8;
@@ -992,7 +1001,9 @@ static NSImage *karst_mark(void) {
         [grid cellForView:add].xPlacement = NSGridCellPlacementTrailing;
         [_name.widthAnchor constraintEqualToConstant:370].active = YES;
         [_url.widthAnchor constraintEqualToConstant:370].active = YES;
+        [_dir.widthAnchor constraintEqualToConstant:370].active = YES;
         _name.nextKeyView = _url;
+        _url.nextKeyView = _dir;
 
         // Remove sits under the list's right end.
         NSView *gap = [NSView new];

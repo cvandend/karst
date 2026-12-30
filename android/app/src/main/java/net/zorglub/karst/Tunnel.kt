@@ -31,6 +31,8 @@ data class Service(val id: String, val name: String, val url: String) {
     /** A page for the browser. Anything else (ssh, tcp) is reached through a port on this phone. */
     val web: Boolean get() = scheme == "http" || scheme == "https"
     val ssh: Boolean get() = scheme == "ssh"
+    /** A shell on the computer itself, shown in Karst's own terminal. */
+    val terminal: Boolean get() = url.trim().substringBefore(':').equals("terminal", ignoreCase = true)
     /** The user an ssh address names, if any. */
     val user: String? get() = if (ssh) runCatching { java.net.URI(url.trim()).userInfo }.getOrNull()?.takeIf { it.isNotEmpty() && ':' !in it } else null
 }
@@ -84,7 +86,7 @@ class Tunnel(
     private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val hostPub = Crypto.unb64(host.pub)
-    private val nc = Crypto.nonce()
+    private val nc = "pq." + Crypto.nonce()
     private var nh = ""
     private var relay: Relay? = null
     private var pc: PeerConnection? = null
@@ -129,6 +131,7 @@ class Tunnel(
                 relay?.send(ask)
             }
             "offline" -> end(OFFLINE)
+            "account" -> end(Account.text(ev.optString("why")))
             "msg" -> {
                 val d = ev.optJSONObject("d") ?: return
                 when (d.optString("t")) {
@@ -149,9 +152,11 @@ class Tunnel(
         if (pc != null) return
         val sdp = d.optString("sdp")
         nh = d.optString("nh")
-        val text = "karst1|offer|$nc|$nh|${Crypto.hex(Crypto.sha256(sdp.toByteArray()))}"
+        val text = "karst1|offer|$nc|$nh|${Crypto.hex(Crypto.sha256(sdp.toByteArray()))}" + if (d.optBoolean("pq")) "|pq" else ""
         if (!Crypto.verify(hostPub, text, d.optString("sig"))) return end("Computer identity not confirmed.")
-        val config = PeerConnection.RTCConfiguration(iceServers(d.optJSONArray("ice"))).apply {
+        val servers = iceServers(d.optJSONArray("ice"))
+        val relayOffered = servers.any { s -> s.urls.any { it.startsWith("turn") } }
+        val config = PeerConnection.RTCConfiguration(servers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         }
         val conn = Rtc.factory(context).createPeerConnection(config, Observer()) ?: return end("Connection failed.")
@@ -161,9 +166,9 @@ class Tunnel(
                 conn.createAnswer(object : Sdp() {
                     override fun onCreateSuccess(desc: SessionDescription) {
                         conn.setLocalDescription(object : Sdp() {
-                            // The answer goes out once every address has been collected, or after a moment with what there is.
+                            // The answer goes out once the addresses have been collected (see Addresses).
                             override fun onSetSuccess() {
-                                main.postDelayed({ sendAnswer() }, 1_200)
+                                main.post { addresses.begin(relayOffered) }
                             }
                         }, desc)
                     }
@@ -187,9 +192,11 @@ class Tunnel(
         return out
     }
 
+    private val addresses = Addresses(main) { sendAnswer() }
+
     private fun sendAnswer() {
         if (answered || state != State.CONNECTING) return
-        val sdp = pc?.localDescription?.description ?: return
+        val sdp = Rtc.withAddresses(pc?.localDescription?.description ?: return, addresses.all())
         answered = true
         val text = "karst1|answer|$nh|$nc|${Crypto.hex(Crypto.sha256(sdp.toByteArray()))}"
         relay?.send(JSONObject().put("t", "answer").put("sdp", sdp).put("sig", Crypto.sign(text)))
@@ -237,10 +244,10 @@ class Tunnel(
      * must not be called on the main thread. An IOException says why not: "unknown",
      * "unreachable", "busy", or that the tunnel is gone.
      */
-    fun open(serviceId: String): Conn {
+    fun open(serviceId: String, with: JSONObject? = null): Conn {
         if (state != State.CONNECTED) throw IOException("closed")
         val pipe = synchronized(free) { free.removeLastOrNull() } ?: newPipe()
-        return pipe.begin(serviceId)
+        return pipe.begin(serviceId, with)
     }
 
     private fun newPipe(): Pipe {
@@ -285,7 +292,7 @@ class Tunnel(
 
         fun send(msg: JSONObject): Boolean = runCatching { native { ch.send(text(msg)) } }.getOrDefault(false)
 
-        fun begin(id: String): Conn {
+        fun begin(id: String, with: JSONObject? = null): Conn {
             val c = Conn(this)
             synchronized(sending) {
                 synchronized(lock) {
@@ -293,7 +300,10 @@ class Tunnel(
                     phase = Phase.OPENING
                     conn = c
                 }
-                if (!send(JSONObject().put("t", "open").put("id", id))) {
+                // What a terminal is asked besides: its size.
+                val ask = JSONObject()
+                with?.let { w -> w.keys().forEach { k -> ask.put(k, w.get(k)) } }
+                if (!send(ask.put("t", "open").put("id", id))) {
                     die()
                     throw IOException("closed")
                 }
@@ -362,6 +372,7 @@ class Tunnel(
             synchronized(lock) {
                 when (msg.optString("t")) {
                     "ok" -> if (phase == Phase.OPENING) {
+                        conn?.os = msg.optString("os")
                         phase = Phase.OPEN
                         lock.notifyAll()
                     }
@@ -385,6 +396,8 @@ class Tunnel(
 
     /** One connection to a service. Reading and writing may be done by two threads. */
     inner class Conn internal constructor(private val pipe: Any) {
+        /** The computer's system, as it names it ("windows", "macos", "linux"); a terminal says it. */
+        @Volatile var os: String = ""
         private val incoming = LinkedBlockingQueue<ByteArray>()
         private val waiting = AtomicLong()
         private val mine get() = pipe as Pipe
@@ -434,6 +447,13 @@ class Tunnel(
             }
         }
 
+        /** A word to the computer about this connection, beside its bytes (a terminal's size). */
+        fun say(msg: JSONObject) {
+            synchronized(mine.sending) {
+                if (open()) mine.send(msg)
+            }
+        }
+
         /** This phone has sent all it will; the service may still answer. */
         fun eof() {
             synchronized(mine.sending) {
@@ -460,9 +480,7 @@ class Tunnel(
     // ── What the library reports ──────────────────────────────────────────────
 
     private inner class Observer : PeerConnection.Observer {
-        override fun onIceGatheringChange(s: PeerConnection.IceGatheringState) {
-            if (s == PeerConnection.IceGatheringState.COMPLETE) main.post { sendAnswer() }
-        }
+        override fun onIceGatheringChange(s: PeerConnection.IceGatheringState) {}
 
         override fun onConnectionChange(s: PeerConnection.PeerConnectionState) {
             main.post {
@@ -501,7 +519,7 @@ class Tunnel(
                     val arr = msg.optJSONArray("list") ?: JSONArray()
                     val list = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
                         .map { Service(it.optString("id"), it.optString("name"), it.optString("url")) }
-                        .filter { it.id.isNotEmpty() && it.name.isNotEmpty() && it.target != null }
+                        .filter { it.id.isNotEmpty() && it.name.isNotEmpty() && (it.target != null || it.terminal) }
                         .take(50)
                     main.post {
                         if (state == State.ENDED) return@post
@@ -517,7 +535,7 @@ class Tunnel(
         override fun onSignalingChange(s: PeerConnection.SignalingState) {}
         override fun onIceConnectionChange(s: PeerConnection.IceConnectionState) {}
         override fun onIceConnectionReceivingChange(receiving: Boolean) {}
-        override fun onIceCandidate(candidate: IceCandidate) {}
+        override fun onIceCandidate(candidate: IceCandidate) = addresses.add(candidate)
         override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) {}
         override fun onAddStream(stream: MediaStream) {}
         override fun onRemoveStream(stream: MediaStream) {}
@@ -624,6 +642,26 @@ class TunnelKeeper(private val context: Context, private val host: Host, private
             phase = Phase.FAILED
             lock.notifyAll()
         }
+    }
+}
+
+/**
+ * Whether a computer is connected to its relay right now. Only the relay is asked: the
+ * computer itself hears nothing of it. Null when the relay could not say.
+ */
+suspend fun isOnline(host: Host): Boolean? {
+    val answer = kotlinx.coroutines.CompletableDeferred<Boolean?>()
+    val relay = Relay(host.relay, host.id, { ev ->
+        when (ev.optString("t")) {
+            "hello" -> answer.complete(ev.optBoolean("online"))
+            "offline" -> answer.complete(false)
+            "account" -> answer.complete(null)
+        }
+    }, { answer.complete(null) })
+    return try {
+        kotlinx.coroutines.withTimeoutOrNull(8_000) { answer.await() }
+    } finally {
+        relay.close()
     }
 }
 

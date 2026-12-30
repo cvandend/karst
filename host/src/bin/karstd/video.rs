@@ -262,16 +262,14 @@ impl Stream {
                         for (i, payload) in parts.into_iter().enumerate() {
                             let sequence = shared.sequence.fetch_add(1, Ordering::Relaxed);
                             crate::delay::queued(sequence, made, i + 1 == count, (payload.len() as u64 + 12) * 8);
-                            let header = Header {
-                                version: 2,
-                                marker: i + 1 == count,
-                                payload_type: PAYLOAD_TYPE,
-                                sequence_number: sequence,
-                                timestamp: time,
-                                ssrc,
-                                ..Default::default()
-                            };
-                            let _ = track.write_rtp(Packet { header, payload }).await;
+                            let mut header = Header::default();
+                            header.version = 2;
+                            header.marker = i + 1 == count;
+                            header.payload_type = PAYLOAD_TYPE;
+                            header.sequence_number = sequence;
+                            header.timestamp = time;
+                            header.ssrc = ssrc;
+                            let _ = track.write_rtp(Packet::new(header, payload)).await;
                         }
                         crate::delay::handed(whole);
                     }

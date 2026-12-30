@@ -65,6 +65,9 @@ object KarstIcons {
         "M15 14 H19 A1 1 0 0 1 20 15 V19 A1 1 0 0 1 19 20 H15 A1 1 0 0 1 14 19 V15 A1 1 0 0 1 15 14 Z",
     )
     /** Session settings: three sliders. */
+    val Sun = icon("Sun", "M12 8 A4 4 0 1 1 12 16 A4 4 0 1 1 12 8 Z", "M12 2.5 V4.5 M12 19.5 V21.5 M2.5 12 H4.5 M19.5 12 H21.5 M5.3 5.3 L6.7 6.7 M17.3 17.3 L18.7 18.7 M5.3 18.7 L6.7 17.3 M17.3 6.7 L18.7 5.3")
+    val Moon = icon("Moon", "M20 14.5 A8 8 0 0 1 9.5 4 A8 8 0 1 0 20 14.5 Z")
+    val Account = icon("Account", "M12 3 A9 9 0 1 1 12 21 A9 9 0 1 1 12 3 Z", "M12 6.8 A3.2 3.2 0 1 1 12 13.2 A3.2 3.2 0 1 1 12 6.8 Z", "M6.2 18.4 C7.4 16 9.5 15 12 15 C14.5 15 16.6 16 17.8 18.4")
     val Settings = icon(
         "Settings",
         "M4 7 H13 M17 7 H20 M4 12 H7 M11 12 H20 M4 17 H13 M17 17 H20",
@@ -124,6 +127,8 @@ object KarstIcons {
 
     val ArrowUp = icon("ArrowUp", "M12 19 V5 M6.5 10.5 L12 5 L17.5 10.5")
     val ArrowDown = icon("ArrowDown", "M12 5 V19 M6.5 13.5 L12 19 L17.5 13.5")
+    val ChevronDown = icon("ChevronDown", "M6.5 9.5 L12 15 L17.5 9.5")
+    val ChevronRight = icon("ChevronRight", "M9.5 6.5 L15 12 L9.5 17.5")
     val ArrowLeft = icon("ArrowLeft", "M19 12 H5 M10.5 6.5 L5 12 L10.5 17.5")
     val ArrowRight = icon("ArrowRight", "M5 12 H19 M13.5 6.5 L19 12 L13.5 17.5")
 
@@ -147,6 +152,8 @@ object KarstIcons {
     /** Sorting: lines from long to short, and the way they run. */
     val Sort = icon("Sort", "M4 7 H13 M4 12 H10 M4 17 H7", "M17.5 6 V18 M14.5 15 L17.5 18 L20.5 15")
     val Close = icon("Close", "M6 6 L18 18 M18 6 L6 18")
+    val LeaveFullScreen = icon("LeaveFullScreen", "M9 4 V9 H4 M15 4 V9 H20 M4 15 H9 V20 M20 15 H15 V20")
+    val FullScreen = icon("FullScreen", "M4 9 V4 H9 M15 4 H20 V9 M20 15 V20 H15 M9 20 H4 V15")
 
     /** A service on a computer's network: a globe. */
     /** A computer without a screen: a box that passes services on. */
@@ -155,5 +162,7 @@ object KarstIcons {
     /** A service for an SSH client or another app: a prompt in a window. */
     val Terminal = icon("Terminal", "M5 4.5 H19 A2 2 0 0 1 21 6.5 V17.5 A2 2 0 0 1 19 19.5 H5 A2 2 0 0 1 3 17.5 V6.5 A2 2 0 0 1 5 4.5 Z", "M7 9.5 L10 12 L7 14.5 M12.5 15 H16.5")
 
+    val Prompt = icon("Prompt", "M5 7 L11 12 L5 17 M13 17.5 H19.5")
+    val Stop = icon("Stop", "M7 7 H17 V17 H7 Z")
     val Web = icon("Web", "M12 3.5 A8.5 8.5 0 1 1 12 20.5 A8.5 8.5 0 1 1 12 3.5 Z", "M3.5 12 H20.5", "M12 3.5 C8.6 7.2 8.6 16.8 12 20.5 C15.4 16.8 15.4 7.2 12 3.5")
 }

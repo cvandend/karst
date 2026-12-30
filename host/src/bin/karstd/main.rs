@@ -48,6 +48,7 @@ mod support;
 mod update;
 #[cfg(not(target_os = "linux"))]
 mod session;
+mod term;
 mod tunnel;
 #[cfg(target_os = "linux")]
 mod gate;
@@ -147,6 +148,7 @@ fn main() -> Result<()> {
         return support::run();
     }
     match args.first().map(String::as_str) {
+        Some("term") => term::host_main(&args[1..]),
         Some("service") => return service::run(),
         Some("version") => {
             println!("karstd {}", env!("CARGO_PKG_VERSION"));
@@ -439,7 +441,7 @@ fn local_answer(request: &str) -> String {
             let done = if let Some(what) = request.strip_prefix("service-add ") {
                 serde_json::from_str::<Value>(what)
                     .map_err(|_| anyhow!("not understood"))
-                    .and_then(|v| service_add(v["name"].as_str().unwrap_or(""), v["url"].as_str().unwrap_or("")))
+                    .and_then(|v| service_add(v["name"].as_str().unwrap_or(""), v["url"].as_str().unwrap_or(""), v["dir"].as_str().unwrap_or("")))
                     .inspect(|s| log!("services: {} was added at this computer ({})", s.name, s.url))
             } else if let Some(n) = request.strip_prefix("service-remove ") {
                 n.trim().parse::<usize>().map_err(|_| anyhow!("not understood")).and_then(service_remove).inspect(|s| log!("services: {} was removed at this computer", s.name))
@@ -651,6 +653,10 @@ impl Ctx {
         self.send(json!({ "t": "msg", "to": cid, "d": d }));
     }
     async fn ice_servers(&self) -> Value {
+        // For tests: these servers instead of the relay's, as JSON.
+        if let Some(v) = std::env::var("KARST_TEST_ICE").ok().and_then(|t| serde_json::from_str(&t).ok()) {
+            return v;
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.ice_waiters.lock().unwrap().insert(id, tx);
@@ -951,6 +957,40 @@ impl PeerConnectionEventHandler for Handler {
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
         let _ = self.0.send(Ev::State(state));
     }
+    // Says where a connection that does not come about got stuck: finding a way, or the handshake after it.
+    async fn on_ice_connection_state_change(&self, state: rtc::peer_connection::state::RTCIceConnectionState) {
+        log!("way to the device: {state}");
+    }
+    async fn on_ice_candidate_error(&self, event: webrtc::peer_connection::RTCPeerConnectionIceErrorEvent) {
+        let server = event.url.split('?').next().unwrap_or("").to_string();
+        log!("no address from {server}: {} {}", event.error_code, event.error_text);
+    }
+}
+
+/// A device that wants the quantum-safe key exchange says so at the start of its nonce. The
+/// nonce is signed by the device and again by this computer in the offer, so nobody on the
+/// way can take the wish out, and a computer that does not know it reads a nonce as before.
+pub const QUANTUM_SAFE: &str = "pq.";
+
+/// What the offer is signed over. With the quantum-safe exchange it says so, which tells
+/// the device that this computer allows nothing else.
+pub fn offer_text(nc: &str, nh: &str, sdp: &str) -> String {
+    let text = format!("karst1|offer|{nc}|{nh}|{}", hex::encode(Sha256::digest(sdp.as_bytes())));
+    if nc.starts_with(QUANTUM_SAFE) {
+        text + "|pq"
+    } else {
+        text
+    }
+}
+
+/// The version of the handshake a connection came about with, for the log.
+pub async fn handshake(pc: &impl PeerConnection) -> &'static str {
+    let version = pc.get_stats(rtc::statistics::StatsSelector::None).await.ok().and_then(|report| report.transport().and_then(|t| t.tls_version.clone()));
+    match version.as_deref() {
+        Some("FEFC") => "DTLS 1.3",
+        Some("FEFD") => "DTLS 1.2",
+        _ => "an unknown handshake",
+    }
 }
 
 /// How this computer gets out to the relay of last resort.
@@ -968,8 +1008,17 @@ impl Ways {
         Duration::from_millis(if self.streams { 4000 } else { 1200 })
     }
 
-    pub fn setting_engine(&self) -> rtc::peer_connection::configuration::setting_engine::SettingEngine {
-        let builder = rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder::new();
+    /// `quantum_safe`: the device asked for a key exchange that a quantum computer cannot undo
+    /// later. Then nothing else is allowed, so a connection that comes about has it. Without
+    /// it (a browser, an older app) the library takes the best both sides have.
+    pub fn setting_engine(&self, quantum_safe: bool) -> rtc::peer_connection::configuration::setting_engine::SettingEngine {
+        use webrtc::peer_connection::{DtlsVersion, NamedCurve, SrtpProfileSelection};
+        // Picture and sound are encrypted with the first profile of this side's list that the
+        // device offers too: AES-128-GCM. By the device's list it would be AES-CM with HMAC-SHA1.
+        let mut builder = rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder::new().with_srtp_profile_selection(SrtpProfileSelection::ServerPreference);
+        if quantum_safe {
+            builder = builder.with_dtls_version_range(DtlsVersion::V1_3, DtlsVersion::V1_3).with_dtls_named_curves(vec![NamedCurve::X25519MlKem768]);
+        }
         match turn_tls() {
             Some(tls) => builder.with_turn_tls(tls).build(),
             None => builder.build(),
@@ -979,13 +1028,21 @@ impl Ways {
 
 /// What a relay reached over TLS is checked against: the certificate authorities of the web.
 fn turn_tls() -> Option<rtc::turn::tls::TurnTlsConfig> {
-    use rtc::turn::tls::{rustls::RootCertStore, TurnTlsConfig, TurnTlsTrust};
+    use rtc::turn::tls::rustls::{self, client::WebPkiServerVerifier, RootCertStore};
+    use rtc::turn::tls::{TurnTlsConfig, TurnTlsTrust};
     static CONFIG: std::sync::OnceLock<Option<TurnTlsConfig>> = std::sync::OnceLock::new();
     CONFIG
         .get_or_init(|| {
             let mut roots = RootCertStore::empty();
             roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            TurnTlsConfig::new(TurnTlsTrust::Roots(Arc::new(roots))).map_err(|e| log!("no relay over TLS: {e}")).ok()
+            // Only checks the signatures of the certificate. The key exchange is the library's.
+            #[allow(deprecated)]
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+                .build()
+                .map_err(|e| log!("no relay over TLS: {e}"))
+                .ok()?;
+            TurnTlsConfig::new(TurnTlsTrust::Verifier(verifier)).map_err(|e| log!("no relay over TLS: {e}")).ok()
         })
         .clone()
 }
@@ -1066,11 +1123,12 @@ fn ice_config(servers: &Value, streams: bool) -> Vec<RTCIceServer> {
             })
             .collect();
         if !urls.is_empty() {
-            out.push(RTCIceServer {
-                urls,
-                username: s["username"].as_str().unwrap_or("").into(),
-                credential: s["credential"].as_str().unwrap_or("").into(),
-            });
+            out.push(
+                RTCIceServer::default()
+                    .with_urls(urls)
+                    .with_username(s["username"].as_str().unwrap_or("").into())
+                    .with_credential(s["credential"].as_str().unwrap_or("").into()),
+            );
         }
     }
     out

@@ -449,6 +449,7 @@ const C_REMOVE: i32 = 102;
 const C_NAME: i32 = 103;
 const C_URL: i32 = 104;
 const C_ADD: i32 = 105;
+const C_DIR: i32 = 106;
 
 /// The open services window, for the keys that move between its fields.
 static SERVICES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -505,14 +506,19 @@ fn services() {
         child("STATIC", "Address", 0, 0, 0, 16, 298, 70, 18);
         let url = child("EDIT", "", tab | ES_AUTOHSCROLL as u32, WS_EX_CLIENTEDGE, C_URL, 90, 294, 334, 24);
         child("STATIC", "http://, https://, ssh:// or tcp://host:port", 0, 0, 0, 90, 322, 334, 18);
-        child("BUTTON", "Add", tab | BS_DEFPUSHBUTTON as u32, 0, C_ADD, 334, 350, 90, 28);
+        child("STATIC", "terminal: or terminal:command", 0, 0, 0, 90, 340, 334, 18);
+        child("STATIC", "Start in", 0, 0, 0, 16, 370, 70, 18);
+        let dir = child("EDIT", "", tab | ES_AUTOHSCROLL as u32, WS_EX_CLIENTEDGE, C_DIR, 90, 366, 334, 24);
+        child("BUTTON", "Add", tab | BS_DEFPUSHBUTTON as u32, 0, C_ADD, 334, 402, 90, 28);
+        SendMessageW(dir, 0x00C5 /* EM_LIMITTEXT */, 300, 0);
+        SendMessageW(dir, windows_sys::Win32::UI::Controls::EM_SETCUEBANNER, 0, wide("Terminal folder, optional").as_ptr() as LPARAM);
         SendMessageW(name, 0x00C5 /* EM_LIMITTEXT */, 60, 0);
         SendMessageW(url, 0x00C5 /* EM_LIMITTEXT */, 500, 0);
         SendMessageW(name, windows_sys::Win32::UI::Controls::EM_SETCUEBANNER, 0, wide("Home Assistant").as_ptr() as LPARAM);
         SendMessageW(url, windows_sys::Win32::UI::Controls::EM_SETCUEBANNER, 0, wide("http://192.168.1.10:8123").as_ptr() as LPARAM);
         SetPropW(hwnd, wide("font").as_ptr(), font as HANDLE);
         fill(hwnd);
-        let mut r = RECT { left: 0, top: 0, right: px(440), bottom: px(394) };
+        let mut r = RECT { left: 0, top: 0, right: px(440), bottom: px(446) };
         AdjustWindowRectEx(&mut r, style, 0, 0);
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         // On top of everything: Windows does not let a menu icon bring its window to the front.
@@ -530,7 +536,7 @@ unsafe fn fill(hwnd: HWND) {
     let shown = GetDlgItem(hwnd, C_LIST);
     SendMessageW(shown, LB_RESETCONTENT, 0, 0);
     for service in &list {
-        SendMessageW(shown, LB_ADDSTRING, 0, wide(&format!("{}  —  {}", service.name, service.url)).as_ptr() as LPARAM);
+        SendMessageW(shown, LB_ADDSTRING, 0, wide(&format!("{}  —  {}{}", service.name, service.url, if service.dir.is_empty() { String::new() } else { format!("  in {}", service.dir) })).as_ptr() as LPARAM);
     }
     windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(GetDlgItem(hwnd, C_REMOVE), 0);
     *LISTED.lock().unwrap() = list;
@@ -548,13 +554,14 @@ unsafe fn problem(hwnd: HWND, text: &str) {
 }
 
 unsafe fn add_service(hwnd: HWND) {
-    let (name, url) = (typed(hwnd, C_NAME), typed(hwnd, C_URL));
+    let (name, url, dir) = (typed(hwnd, C_NAME), typed(hwnd, C_URL), typed(hwnd, C_DIR));
     if name.is_empty() || url.is_empty() {
         windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(GetDlgItem(hwnd, if name.is_empty() { C_NAME } else { C_URL }));
         return;
     }
-    match ask_services(&format!("service-add {}", serde_json::json!({ "name": name, "url": url }))) {
+    match ask_services(&format!("service-add {}", serde_json::json!({ "name": name, "url": url, "dir": dir }))) {
         Ok(_) => {
+            SetWindowTextW(GetDlgItem(hwnd, C_DIR), wide("").as_ptr());
             SetWindowTextW(GetDlgItem(hwnd, C_NAME), wide("").as_ptr());
             SetWindowTextW(GetDlgItem(hwnd, C_URL), wide("").as_ptr());
             fill(hwnd);
