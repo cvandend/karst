@@ -11,3 +11,4 @@ third_party/
 *.log
 ft-test/
 *.local.jsonc
+__pycache__/
