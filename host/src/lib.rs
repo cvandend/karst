@@ -54,6 +54,10 @@ pub struct DeviceLine {
     pub day: String,
     /// The name of the device that passed this computer on to it; empty when it was paired here.
     pub by: String,
+    /// The names of the devices that go when this one is removed: those it passed this
+    /// computer on to, and those they passed it on to in turn.
+    #[serde(default)]
+    pub with: Vec<String>,
 }
 
 pub fn device_lines(state: &State) -> Vec<DeviceLine> {
@@ -65,6 +69,12 @@ pub fn device_lines(state: &State) -> Vec<DeviceLine> {
             name: d.name.clone(),
             day: day(d.added),
             by: state.devices.iter().find(|x| !d.by.is_empty() && x.pubkey == d.by).map(|x| x.name.clone()).unwrap_or_default(),
+            with: {
+                // The same walk as forget(), on a copy.
+                let mut copy = state.clone();
+                let at = copy.devices.iter().position(|x| x.pubkey == d.pubkey).unwrap_or(0);
+                forget(&mut copy, at).into_iter().skip(1).map(|x| x.name).collect()
+            },
         })
         .collect()
 }
@@ -220,6 +230,20 @@ pub fn service_target(url: &str) -> Option<(String, u16)> {
 #[cfg(test)]
 mod service_tests {
     use super::service_target;
+
+    /// The warning before a device is removed names everything that goes with it.
+    #[test]
+    fn removed_with() {
+        use super::{device_lines, forget, Device, State};
+        let d = |name: &str, key: &str, by: &str| Device { name: name.into(), pubkey: key.into(), added: 0, by: by.into() };
+        let state = State { devices: vec![d("phone", "a", ""), d("tablet", "b", "a"), d("phone", "c", "a"), d("browser", "e", "c"), d("other", "f", "")], ..Default::default() };
+        let lines = device_lines(&state);
+        assert_eq!(lines[0].with, ["tablet", "phone", "browser"]);
+        assert_eq!(lines[2].with, ["browser"]);
+        assert!(lines[1].with.is_empty() && lines[4].with.is_empty());
+        let mut copy = state.clone();
+        assert_eq!(forget(&mut copy, 0).len(), 1 + lines[0].with.len());
+    }
 
     #[test]
     fn days() {

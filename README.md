@@ -281,6 +281,11 @@ Or take a package from the [releases](../../releases): `karst-windows-x64.zip` o
 `karst-macos-arm64.tar.gz`. Each holds the programs and the install script of step 3. These
 programs carry this repository's release key and update themselves from its releases.
 
+The releases also carry two installers, `KarstSetup.exe` and `Karst.dmg`. Both set the hosted
+relay at getkarst.net on a computer that has no relay yet; `KarstSetup.exe wss://...` names
+another one. For your own relay, use the packages above or build the installers yourself
+(`tools/package.py --relay`, `host/mac-package.sh --relay`).
+
 ### 3. Install the host
 
 Windows (elevates once, installs a service under `%ProgramFiles%\Karst`, state in
@@ -512,8 +517,22 @@ karst release publish --from out        # upload to your relay
 To use GitHub Releases of a fork instead, attach the files in `out` to a release tagged
 `v<version>` and build with `KARST_RELEASES=https://github.com/<owner>/<repo>/releases`.
 
-`python tools/package.py out` adds the packages for a first install to `out`
-(`karst-windows-x64.zip`, `karst-macos-arm64.tar.gz`, `karst-web.zip`). With the signed app in
+macOS has two kinds of release. `macos-arm64` is `karstd` and `karst` alone, for installs made
+by `mac-install.sh`, which sign locally. `macos-arm64-app` adds `Info.plist`, `CodeResources`
+and `Karst.icns` of one Developer ID signed app, for installs from `Karst.dmg`, which keep that
+signature. `host/mac-package.sh OUT --relay wss://...` (on the Mac; needs a "Developer ID
+Application" certificate and notary credentials, see the script) writes `OUT/Karst.dmg` and
+`OUT/release/`:
+
+```
+karst release make out macos-arm64 OUT/release
+karst release make out macos-arm64-app OUT/release
+```
+
+`python tools/package.py out --relay wss://...` adds the packages for a first install to `out`
+(`karst-windows-x64.zip`, `karst-macos-arm64.tar.gz`, `karst-web.zip`), and `KarstSetup.exe`
+when `host/target/release/karst-setup.exe` is built: that program with the Windows programs
+appended. Run without a package inside, the same program is the uninstaller. With the signed app in
 `out` as `karst-android-<version>.apk`, it also writes `karst-android.apk`, so that
 `https://github.com/<owner>/<repo>/releases/latest/download/karst-android.apk` always gives the
 newest app.

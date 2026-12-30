@@ -38,6 +38,7 @@ jobs:
             host/target/release/karst.exe
             host/target/release/karst-tray.exe
             host/target/release/karst-support.exe
+            host/target/release/karst-setup.exe
             host/install-service.ps1
             LICENSE
             THIRD-PARTY-NOTICES.md
@@ -64,6 +65,7 @@ jobs:
             host/target/release/karst
             host/mac-install.sh
             host/mac-install-login.sh
+            host/mac-package.sh
             host/mac/Karst.icns
             LICENSE
             THIRD-PARTY-NOTICES.md

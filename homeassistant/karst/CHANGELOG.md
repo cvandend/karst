@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.6
+
+- Stops cleanly when Home Assistant stops the app (no more "error" state after a stop).
+- New icon and logo.
+
 ## 0.11.5
 
 - First version in the app store: prebuilt image for amd64 and aarch64.

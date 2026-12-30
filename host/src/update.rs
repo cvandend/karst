@@ -29,8 +29,41 @@ pub const MAC: &str = "macos-arm64";
 pub fn programs_of(target: &str) -> Option<&'static [&'static str]> {
     match target {
         "windows-x64" => Some(&PROGRAMS),
-        MAC => Some(&["karstd", "karst"]),
+        MAC => Some(&MAC_PROGRAMS),
+        MAC_APP => Some(&MAC_FILES),
         _ => None,
+    }
+}
+
+/// A Karst.app that keeps the signature it was shipped with (Karst.dmg) takes releases of a
+/// kind of its own: the two programs, and what else of the signed app changes with them. The
+/// app's signature covers its Info.plist and the list of its files, so all five come from one
+/// signed app and go in unchanged. A Karst that signs for itself (mac-install.sh) stays with
+/// the programs alone.
+pub const MAC_APP: &str = "macos-arm64-app";
+pub const MAC_FILES: [&str; 5] = ["karstd", "karst", "Info.plist", "CodeResources", "Karst.icns"];
+pub const MAC_PROGRAMS: [&str; 2] = ["karstd", "karst"];
+
+/// The kind of release this Karst takes: its computer's, or on a Mac the signed app's when
+/// this program runs from an app whose Info.plist says it was shipped signed (KarstSigned,
+/// written by mac-package.sh).
+pub fn target() -> &'static str {
+    static KIND: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    KIND.get_or_init(|| {
+        let plist = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Info.plist")));
+        let signed = cfg!(target_os = "macos") && plist.and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|t| t.contains("<key>KarstSigned</key><string>1</string>"));
+        if signed { MAC_APP } else { TARGET }
+    })
+}
+
+/// Where a file of a Mac release belongs inside Karst.app.
+pub fn mac_place(name: &str) -> &'static str {
+    match name {
+        "Info.plist" => "Contents/Info.plist",
+        "CodeResources" => "Contents/_CodeSignature/CodeResources",
+        "Karst.icns" => "Contents/Resources/Karst.icns",
+        "karst" => "Contents/MacOS/karst",
+        _ => "Contents/MacOS/karstd",
     }
 }
 /// The programs of a release. ffmpeg is not one of them: it stays as it was installed.
@@ -98,7 +131,7 @@ pub fn release_pub() -> Option<Vec<u8>> {
 
 /// Checks the signature and gives the manifest. Anything that is not a real release is an error.
 pub fn open(envelope: &str) -> Result<Manifest> {
-    open_for(envelope, TARGET)
+    open_for(envelope, target())
 }
 
 /// The same, for a release that is meant for another kind of computer than this one.
@@ -215,7 +248,7 @@ pub fn latest(base: &str) -> Result<Option<(String, Manifest)>> {
     if base.is_empty() {
         return Ok(None);
     }
-    let Some(envelope) = get_text(&format!("{base}/v1/update/{TARGET}"))? else { return Ok(None) };
+    let Some(envelope) = get_text(&format!("{base}/v1/update/{}", target()))? else { return Ok(None) };
     let m = open(&envelope)?;
     Ok(Some((envelope, m)))
 }
@@ -262,7 +295,7 @@ pub struct Found {
 /// Karst's release key counts as no release at all: that is how a self-built Karst passes
 /// over the project's releases.
 pub fn newest(server: &str) -> Result<Option<Found>> {
-    let project = get_text(&format!("{}/latest/download/{}", releases(), list_name(TARGET))).map(|text| {
+    let project = get_text(&format!("{}/latest/download/{}", releases(), list_name(target()))).map(|text| {
         text.and_then(|envelope| open(&envelope).ok().map(|m| Found { source: Source::Project, envelope, m }))
     });
     let base = http_base(server);

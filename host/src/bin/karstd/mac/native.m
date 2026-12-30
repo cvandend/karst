@@ -854,14 +854,17 @@ static NSImage *karst_mark(void) {
     NSInteger row = _devicesTable.selectedRow;
     if (row < 0 || row >= (NSInteger)_devices.count || ![_devices[row] isKindOfClass:NSDictionary.class]) return;
     NSDictionary *device = _devices[row];
-    // The devices it passed this Mac on to go with it.
-    NSMutableArray *with = [NSMutableArray new];
-    for (id other in _devices) {
-        if ([other isKindOfClass:NSDictionary.class] && other != device && [other[@"by"] isEqual:device[@"name"]]) [with addObject:other[@"name"]];
-    }
+    // The devices it passed this Mac on to go with it, and those they passed it on to: karstd
+    // names them all.
+    NSArray *with = [device[@"with"] isKindOfClass:NSArray.class] ? device[@"with"] : @[];
     NSAlert *alert = [NSAlert new];
-    alert.messageText = [NSString stringWithFormat:@"Remove %@?", device[@"name"]];
-    if (with.count) alert.informativeText = [NSString stringWithFormat:@"Also removes: %@.", [with componentsJoinedByString:@", "]];
+    if (with.count) {
+        alert.alertStyle = NSAlertStyleCritical;
+        alert.messageText = [NSString stringWithFormat:@"Remove %@ and the %lu device%@ it added?", device[@"name"], (unsigned long)with.count, with.count == 1 ? @"" : @"s"];
+        alert.informativeText = [@"\u2022 " stringByAppendingString:[with componentsJoinedByString:@"\n\u2022 "]];
+    } else {
+        alert.messageText = [NSString stringWithFormat:@"Remove %@?", device[@"name"]];
+    }
     [alert addButtonWithTitle:@"Remove"];
     [alert addButtonWithTitle:@"Cancel"];
     [alert beginSheetModalForWindow:_devicesWindow completionHandler:^(NSModalResponse answer) {
@@ -896,7 +899,10 @@ static NSImage *karst_mark(void) {
         _unpair = [NSButton buttonWithTitle:@"Remove" target:self action:@selector(removeDevice:)];
         NSView *gap = [NSView new];
         [gap setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
-        NSStackView *under = [NSStackView stackViewWithViews:@[gap, _unpair]];
+        // As in the Windows tray: Remove, then Close at the far right. Esc closes too.
+        NSButton *close = [NSButton buttonWithTitle:@"Close" target:nil action:@selector(performClose:)];
+        close.keyEquivalent = @"\033";
+        NSStackView *under = [NSStackView stackViewWithViews:@[gap, _unpair, close]];
         [under.widthAnchor constraintEqualToConstant:440].active = YES;
         NSStackView *stack = [NSStackView stackViewWithViews:@[about, scroll, under]];
         stack.orientation = NSUserInterfaceLayoutOrientationVertical;
@@ -1008,7 +1014,10 @@ static NSImage *karst_mark(void) {
         // Remove sits under the list's right end.
         NSView *gap = [NSView new];
         [gap setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
-        NSStackView *under = [NSStackView stackViewWithViews:@[gap, _remove]];
+        // Remove, then Close at the far right, as in the paired devices window. Esc closes too.
+        NSButton *close = [NSButton buttonWithTitle:@"Close" target:nil action:@selector(performClose:)];
+        close.keyEquivalent = @"\033";
+        NSStackView *under = [NSStackView stackViewWithViews:@[gap, _remove, close]];
         [under.widthAnchor constraintEqualToConstant:440].active = YES;
         NSStackView *stack = [NSStackView stackViewWithViews:@[about, scroll, under, grid]];
         stack.orientation = NSUserInterfaceLayoutOrientationVertical;
@@ -1038,6 +1047,25 @@ void karst_tray_status(const char *text) {
     NSString *s = [NSString stringWithUTF8String:text ?: ""];
     if (!g_tray) return;
     dispatch_async(dispatch_get_main_queue(), ^{ [g_tray status:s]; });
+}
+
+// The pairing window, as "Pair a new phone…" in the menu opens it. From any thread.
+void karst_show_pair(void) {
+    if (!g_tray) return;
+    dispatch_async(dispatch_get_main_queue(), ^{ [g_tray pair:nil]; });
+}
+
+// A message before Karst has a menu bar icon: the first start of the app from the disk image.
+void karst_alert(const char *title, const char *text) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = [NSString stringWithUTF8String:title ?: ""];
+        alert.informativeText = [NSString stringWithUTF8String:text ?: ""];
+        [NSApp activateIgnoringOtherApps:YES];
+        [alert runModal];
+    }
 }
 
 // The main thread has to serve macOS: for the menu bar, the keyboard layout and the like.

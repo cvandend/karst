@@ -2,10 +2,10 @@
 
 Chosen design: "Screens on dark" (two computers joined by a tunnel through a mountain).
 
-Colors: background #242219, rock #964e2e, screens and tunnel #e0d5b6.
+Colors: background #15191e, rock #b85f38, screens and tunnel #e8edf2.
 
 ## Files
-- source/karst-mark.svg and karst-mark-1024.png: transparent mark, padded for the Android safe zone. Android background is the flat color #242219.
+- source/karst-mark.svg and karst-mark-1024.png: transparent mark, padded for the Android safe zone. Android background is the flat color #15191e.
 - source/karst-1024.png: mark on background.
 - source/karst.svg: master. source/karst-small.svg: simplified, for 32 px and below.
 - ios/AppIcon-1024.png: opaque square, iOS applies the mask.

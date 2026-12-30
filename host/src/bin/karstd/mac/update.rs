@@ -2,8 +2,16 @@
 //!
 //! A release is fetched and checked as on Windows. Putting it in place is different: the
 //! programs live in Karst.app, and macOS only keeps the permissions of an app whose signature
-//! stays the same. So the new programs are signed here, with the signature this Mac made for
-//! Karst when it was installed. Then Karst stops and launchd starts the new one.
+//! stays the same. There are two kinds of install:
+//!
+//! - From Karst.dmg: the app carries the signature it was shipped with (Developer ID). It
+//!   takes releases of its own kind (`update::MAC_APP`), which bring the programs together
+//!   with the app's Info.plist, file list and icon, all from one signed app. They go in as
+//!   they are.
+//! - From mac-install.sh: the new programs are signed here, with the signature this Mac made
+//!   for Karst when it was installed.
+//!
+//! Then Karst stops and launchd starts the new one.
 //!
 //! The old programs are kept. One of them stays behind as a watcher: when the new Karst is not
 //! online within three minutes, it puts the old ones back and that release is never tried again.
@@ -78,16 +86,31 @@ fn run(program: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Puts programs into the app. A program that is running is not written over: the new one
-/// takes its name, and the old one lives on until it stops.
+/// True for an app that keeps the signature it was shipped with: the packaging wrote that
+/// into its Info.plist.
+pub fn shipped_signed(app: &Path) -> bool {
+    plist_value(app, "KarstSigned").is_some_and(|v| v == "1")
+}
+
+pub fn plist_value(app: &Path, key: &str) -> Option<String> {
+    std::process::Command::new("/usr/bin/plutil").args(["-extract", key, "raw", "-o", "-"]).arg(app.join("Contents/Info.plist")).output().ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// Puts files of a release into the app. A program that is running is not written over: the
+/// new one takes its name, and the old one lives on until it stops.
 fn place(from: &Path, app: &Path, names: &[String]) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let macos = app.join("Contents/MacOS");
     for name in names {
-        let part = macos.join(format!(".{name}.new"));
+        let to = app.join(update::mac_place(name));
+        let dir = to.parent().ok_or_else(|| anyhow!("odd folder name"))?;
+        std::fs::create_dir_all(dir)?;
+        let part = dir.join(format!(".{name}.new"));
         std::fs::copy(from.join(name), &part)?;
-        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))?;
-        std::fs::rename(&part, macos.join(name))?;
+        let mode = if update::MAC_PROGRAMS.contains(&name.as_str()) { 0o755 } else { 0o644 };
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(mode))?;
+        std::fs::rename(&part, &to)?;
     }
     Ok(())
 }
@@ -103,8 +126,12 @@ fn identity(app: &Path) -> String {
         .unwrap_or_else(|| LABEL.to_string())
 }
 
-/// Signs the app with this Mac's own signature for Karst, as the installer did.
+/// Signs the app with this Mac's own signature for Karst, as the installer did. An app that
+/// was shipped signed is only checked: its files came signed, and they belong together.
 fn sign(app: &Path, data: &Path, version: &str) -> Result<()> {
+    if shipped_signed(app) {
+        return run("/usr/bin/codesign", &["--verify", "--strict", app.to_str().ok_or_else(|| anyhow!("odd folder name"))?]);
+    }
     let keychain = data.join("signing.keychain-db");
     let keychain = keychain.to_str().ok_or_else(|| anyhow!("odd folder name"))?;
     let pass = std::fs::read_to_string(data.join("signing.pass")).map_err(|_| anyhow!("this Mac's signature for Karst is missing"))?;
@@ -157,7 +184,7 @@ fn install(app: &Path, data: &Path, m: &Manifest) -> Result<()> {
     let _ = std::fs::remove_dir_all(&old);
     std::fs::create_dir_all(&old)?;
     for name in &names {
-        std::fs::copy(app.join("Contents/MacOS").join(name), old.join(name))?;
+        std::fs::copy(app.join(update::mac_place(name)), old.join(name))?;
     }
     let before = std::fs::read_to_string(data.join(update::INSTALLED)).unwrap_or_default();
     std::fs::write(old.join(update::INSTALLED), &before)?;

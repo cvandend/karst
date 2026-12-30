@@ -31,8 +31,8 @@ const SERVICE: &str = "Karst";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
 // The colours of the Karst icon.
-const STONE: u32 = rgb(0x24, 0x22, 0x19);
-const SAND: u32 = rgb(0xE0, 0xD5, 0xB6);
+const STONE: u32 = rgb(0x15, 0x19, 0x1E);
+const SAND: u32 = rgb(0xE8, 0xED, 0xF2);
 
 const fn rgb(r: u32, g: u32, b: u32) -> u32 {
     r | g << 8 | b << 16
@@ -326,21 +326,35 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
 
 /// The pairing code that the open window shows.
 static CODE: Mutex<String> = Mutex::new(String::new());
-static COPIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const C_COPY: i32 = 110;
 
 fn pair() {
-    if !running() {
+    pair_within(0)
+}
+
+/// Right after an install karstd has only just started and may not know its relay yet: the
+/// code is asked for until it comes, for at most this many seconds.
+fn pair_within(seconds: u32) {
+    let mut code = None;
+    for round in 0..=seconds * 2 {
+        code = ask_karstd("pair").filter(|c| !c.starts_with("error"));
+        if code.is_some() || round == seconds * 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    if code.is_none() && !running() {
         return message("Karst is stopped. Start it first, then pair your phone.");
     }
-    let Some(code) = ask_karstd("pair").filter(|c| !c.starts_with("error")) else {
+    let Some(code) = code else {
         return message("Karst could not make a pairing code. Please try again.");
     };
     *CODE.lock().unwrap() = code;
-    COPIED.store(false, std::sync::atomic::Ordering::Relaxed);
     unsafe {
         let class = wide("KarstPair");
         let old = FindWindowW(class.as_ptr(), null());
         if !old.is_null() {
+            SetWindowTextW(GetDlgItem(old, C_COPY), wide("Copy code").as_ptr());
             InvalidateRect(old, null(), 1);
             SetForegroundWindow(old);
             return;
@@ -349,6 +363,11 @@ fn pair() {
         let hwnd = CreateWindowExW(0, class.as_ptr(), wide("Pair a new phone").as_ptr(), style, CW_USEDEFAULT, CW_USEDEFAULT, 400, 560, null_mut(), null_mut(), GetModuleHandleW(null()), null());
         // Sized for the screen it opened on, and put in the middle of it.
         let s = GetDpiForWindow(hwnd) as i32;
+        // The code as text, for a phone that is somewhere else.
+        let font = CreateFontW(-13 * s / 96, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
+        let button = CreateWindowExW(0, wide("BUTTON").as_ptr(), wide("Copy code").as_ptr(), WS_CHILD | WS_VISIBLE | WS_TABSTOP, 130 * s / 96, 452 * s / 96, 120 * s / 96, 30 * s / 96, hwnd, C_COPY as isize as HMENU, GetModuleHandleW(null()), null());
+        SendMessageW(button, WM_SETFONT, font as WPARAM, 1);
+        SetPropW(hwnd, wide("font").as_ptr(), font as HANDLE);
         let mut r = RECT { left: 0, top: 0, right: 380 * s / 96, bottom: 500 * s / 96 };
         AdjustWindowRectEx(&mut r, style, 0, 0);
         let (w, h) = (r.right - r.left, r.bottom - r.top);
@@ -401,11 +420,10 @@ unsafe fn paint(hwnd: HWND) {
         }
         DeleteObject(dark);
     }
-    let mut r = RECT { left: u(24), top: u(400), right: client.right - u(24), bottom: u(450) };
+    let mut r = RECT { left: u(24), top: u(398), right: client.right - u(24), bottom: u(424) };
     text(dc, &format!("This code is valid for {PAIRING_MINUTES} minutes."), u(15), false, &mut r);
-    let mut r = RECT { left: u(24), top: u(440), right: client.right - u(24), bottom: client.bottom };
-    let copied = COPIED.load(std::sync::atomic::Ordering::Relaxed);
-    text(dc, if copied { "The code is copied. You can paste it into a message." } else { "Is your phone somewhere else? Click here to copy the code as text." }, u(13), false, &mut r);
+    let mut r = RECT { left: u(24), top: u(424), right: client.right - u(24), bottom: u(450) };
+    text(dc, "Phone somewhere else? Send the code as text.", u(13), false, &mut r);
     EndPaint(hwnd, &ps);
 }
 
@@ -428,10 +446,15 @@ unsafe fn copy(hwnd: HWND, s: &str) {
 unsafe extern "system" fn pair_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_PAINT => paint(hwnd),
-        WM_LBUTTONUP => {
+        WM_COMMAND if (w & 0xFFFF) as i32 == C_COPY => {
             copy(hwnd, &CODE.lock().unwrap().clone());
-            COPIED.store(true, std::sync::atomic::Ordering::Relaxed);
-            InvalidateRect(hwnd, null(), 1);
+            SetWindowTextW(GetDlgItem(hwnd, C_COPY), wide("Copied").as_ptr());
+        }
+        WM_DESTROY => {
+            let font = RemovePropW(hwnd, wide("font").as_ptr());
+            if !font.is_null() {
+                DeleteObject(font as HGDIOBJ);
+            }
         }
         WM_ERASEBKGND => return 1,
         _ => return DefWindowProcW(hwnd, msg, w, l),
@@ -661,7 +684,8 @@ fn devices() {
         };
         child("STATIC", "Allowed to connect to this computer.", 0, 0, 0, 16, 14, 408, 18);
         let list = child("LISTBOX", "", WS_TABSTOP | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32, WS_EX_CLIENTEDGE, C_LIST, 16, 40, 408, 200);
-        child("BUTTON", "Remove", WS_TABSTOP, 0, C_REMOVE, 334, 250, 90, 28);
+        child("BUTTON", "Remove", WS_TABSTOP, 0, C_REMOVE, 236, 250, 90, 28);
+        child("BUTTON", "Close", WS_TABSTOP, 0, 2, 334, 250, 90, 28);
         SetPropW(hwnd, wide("font").as_ptr(), font as HANDLE);
         fill_devices(hwnd);
         let mut r = RECT { left: 0, top: 0, right: px(440), bottom: px(294) };
@@ -694,10 +718,16 @@ unsafe fn fill_devices(hwnd: HWND) {
 unsafe fn remove_device(hwnd: HWND) {
     let at = SendMessageW(GetDlgItem(hwnd, C_LIST), LB_GETCURSEL, 0, 0);
     let Some(device) = usize::try_from(at).ok().and_then(|i| PAIRED.lock().unwrap().get(i).cloned()) else { return };
-    // The devices it passed this computer on to go with it.
-    let with: Vec<String> = PAIRED.lock().unwrap().iter().filter(|d| d.by == device.name && d.tag != device.tag).map(|d| d.name.clone()).collect();
-    let question = if with.is_empty() { format!("Remove {}?", device.name) } else { format!("Remove {}?\nAlso removes: {}.", device.name, with.join(", ")) };
-    if MessageBoxW(hwnd, wide(&question).as_ptr(), wide("Karst").as_ptr(), MB_YESNO | MB_ICONQUESTION) != IDYES {
+    // The devices it passed this computer on to go with it: named one by one, and "No" is
+    // what Enter gives then.
+    let (question, flags) = match device.with.len() {
+        0 => (format!("Remove {}?", device.name), MB_YESNO | MB_ICONQUESTION),
+        n => (
+            format!("Remove {} and the {n} device{} it added?\n\n{}", device.name, if n == 1 { "" } else { "s" }, device.with.iter().map(|d| format!("\u{2022} {d}")).collect::<Vec<_>>().join("\n")),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ),
+    };
+    if MessageBoxW(hwnd, wide(&question).as_ptr(), wide("Karst").as_ptr(), flags) != IDYES {
         return;
     }
     if let Err(why) = ask_services(&format!("device-remove {}", device.tag)) {
@@ -827,7 +857,7 @@ pub fn main() {
             }
         }
         if std::env::args().any(|a| a == "--pair") {
-            pair();
+            pair_within(20);
         }
         if std::env::args().any(|a| a == "--services") {
             services();

@@ -7,6 +7,12 @@ fn main() {
         println!("cargo:rustc-link-arg-bin=karst-tray=/MANIFEST:EMBED");
         println!("cargo:rustc-link-arg-bin=karst-tray=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
     }
+    // The Karst icon for every Windows program, in Explorer and in the list of downloads.
+    println!("cargo:rerun-if-changed=windows.rc");
+    println!("cargo:rerun-if-changed=../assets/icon/windows/karst.ico");
+    if os == "windows" {
+        embed_resource::compile("windows.rc", embed_resource::NONE).manifest_optional().expect("the icon could not be built in");
+    }
     if os != "macos" {
         return;
     }

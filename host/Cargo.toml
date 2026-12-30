@@ -1,6 +1,6 @@
 [package]
 name = "karst"
-version = "0.11.5"
+version = "0.11.6"
 license = "Apache-2.0"
 edition = "2021"
 
@@ -26,6 +26,7 @@ socket2 = "0.6"
 webpki-roots = "1"
 unsafe-libopus = "0.2"
 portable-pty = "0.9"
+flate2 = "1"
 
 # The relay is reached with the system's own TLS, except on Linux: there Karst is one file
 # that brings everything along (the Home Assistant add-on).
@@ -37,6 +38,7 @@ tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 
 [build-dependencies]
 cc = "1"
+embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

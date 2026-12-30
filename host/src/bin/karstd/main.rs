@@ -68,6 +68,9 @@ mod update {
     pub const NOW: &str = "";
     pub fn signal(_name: &str, _on: bool) {}
 }
+#[cfg(target_os = "macos")]
+#[path = "mac/setup.rs"]
+mod mac_setup;
 #[cfg(not(target_os = "linux"))]
 mod video;
 #[cfg(not(target_os = "linux"))]
@@ -132,7 +135,25 @@ fn main() -> Result<()> {
     // Two parts of Karst bring TLS along; this settles which arithmetic both use.
     let _ = rtc::turn::tls::rustls::crypto::aws_lc_rs::default_provider().install_default();
     gate::apply_options();
-    tokio::runtime::Runtime::new()?.block_on(serve())
+    tokio::runtime::Runtime::new()?.block_on(async {
+        // In a container karstd is process 1, and the kernel only delivers a signal to
+        // process 1 when it asked for it. Without this, `docker stop` waits and then kills.
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = signal(SignalKind::terminate())?;
+        let mut int = signal(SignalKind::interrupt())?;
+        tokio::select! {
+            done = serve() => done,
+            _ = term.recv() => stopped("SIGTERM"),
+            _ = int.recv() => stopped("SIGINT"),
+        }
+    })
+}
+
+/// Ends at once: nothing on Linux has state that needs a slow goodbye.
+#[cfg(target_os = "linux")]
+fn stopped(signal: &str) -> Result<()> {
+    log!("stopping ({signal})");
+    std::process::exit(0)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -179,6 +200,11 @@ fn main() -> Result<()> {
     }
     #[cfg(target_os = "macos")]
     {
+        // Opened by a person, from an app that came from Karst.dmg: that start sets Karst
+        // up and hands over to the one launchd starts.
+        if let Some(app) = mac_setup::opened_app() {
+            mac_setup::run(&app);
+        }
         // macOS wants the first thread for itself; karstd does its work on the others.
         extern "C" {
             fn karst_run_main(version: *const std::ffi::c_char, log: *const std::ffi::c_char, pair: extern "C" fn(*mut std::ffi::c_char, std::ffi::c_int) -> std::ffi::c_int, check: extern "C" fn(*mut std::ffi::c_char, std::ffi::c_int) -> std::ffi::c_int, ask: extern "C" fn(*const std::ffi::c_char, *mut std::ffi::c_char, std::ffi::c_int) -> std::ffi::c_int, tray: std::ffi::c_int);
@@ -410,6 +436,19 @@ fn local_answer(request: &str) -> String {
             }
             Err(e) => format!("error {e}"),
         },
+        // The pairing window, for the first start after an install. "wait" until a code can
+        // be made: right after the install the relay may not be known yet.
+        #[cfg(target_os = "macos")]
+        "open-pair" => {
+            extern "C" {
+                fn karst_show_pair();
+            }
+            if load_state().map(|s| s.server.is_empty()).unwrap_or(true) {
+                return "wait".to_string();
+            }
+            unsafe { karst_show_pair() };
+            "ok".to_string()
+        }
         // The paired devices, without their keys.
         "devices" => match load_state() {
             Ok(state) => serde_json::to_string(&device_lines(&state)).unwrap_or_else(|_| "[]".into()),

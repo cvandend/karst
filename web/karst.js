@@ -388,10 +388,21 @@ class Ask {
     // This browser waits where a host would: under the name its own key gives it.
     const ws = (this.ws = new WebSocket(`${this.relay}/v1/host/${id}`));
     const say = (to, d) => ws.send(JSON.stringify({ t: "msg", to, d }));
-    ws.onclose = () => { if (!this.closed) this.on.lost(); };
+    // A quiet connection is cut after a minute or two, and the code with it. A word now and
+    // then keeps it; if it is cut all the same, the same code waits again.
+    clearInterval(this.alive);
+    this.alive = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send("ping"); }, 25_000);
+    ws.onclose = () => {
+      clearInterval(this.alive);
+      if (this.closed || this.ws !== ws) return;
+      this.misses = (this.misses || 0) + 1;
+      if (this.misses > 5) return this.on.lost();
+      setTimeout(() => { if (!this.closed) this.start(); }, 1000 * this.misses);
+    };
     ws.onmessage = async (m) => {
       let msg;
       try { msg = JSON.parse(m.data); } catch { return; }
+      if (msg.t === "ready") this.misses = 0;
       if (msg.t === "challenge") {
         ws.send(JSON.stringify({ t: "auth", pub: b64(pub), sig: await Keys.sign(`karst1|host-auth|${id}|${msg.nonce}`) }));
       } else if (msg.t === "ready") {
@@ -420,6 +431,7 @@ class Ask {
 
   close() {
     this.closed = true;
+    clearInterval(this.alive);
     try { this.ws?.close(1000); } catch {}
   }
 }
@@ -1118,16 +1130,21 @@ function showAsk() {
   if ($("ask").hidden) return;
   $("ask-code").replaceChildren();
   $("ask-state").textContent = "Connecting…";
+  $("ask-copy").hidden = true;
   ask = new Ask(relay, $("name").value.trim() || deviceName(), {
     ready: (code) => {
       $("ask-code").innerHTML = qrSvg(`karst:${code}`);
       $("ask-state").textContent = "Scan with Karst on a paired phone.";
+      // The same code as text, for a phone that cannot scan this screen.
+      $("ask-copy").textContent = "Copy code";
+      $("ask-copy").hidden = !navigator.clipboard?.writeText;
+      $("ask-copy").onclick = () => navigator.clipboard.writeText(code).then(() => { $("ask-copy").textContent = "Copied"; }).catch(() => {});
     },
     done: (hosts) => {
       $("pairing").close();
       listHosts();
     },
-    lost: () => { $("ask-code").replaceChildren(); $("ask-state").textContent = "Relay unreachable."; },
+    lost: () => { $("ask-code").replaceChildren(); $("ask-copy").hidden = true; $("ask-state").textContent = "Relay unreachable."; },
   });
 }
 
