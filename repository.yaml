@@ -1,0 +1,5 @@
+# Home Assistant app repository. The Supervisor reads this file and finds the app in
+# homeassistant/karst.
+name: Karst
+url: https://github.com/cvandend/karst
+maintainer: cvandend

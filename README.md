@@ -436,15 +436,25 @@ docker run -d --init --network host -v karst:/data karst
 The pairing page has no authentication of its own; bind it where only the right people reach
 it. Without it: `docker exec <container> /usr/local/bin/karst pair`.
 
-Home Assistant add-on (`homeassistant/karst`): host network, pairing page through ingress
-(bound to `172.30.32.1`, answers `172.30.32.2` only), options `relay`, `name`, `services`.
-Until images are published, install it as a local add-on:
+Home Assistant app (add-on, `homeassistant/karst`): host network, pairing page through
+ingress (bound to `172.30.32.1`, answers `172.30.32.2` only), options `relay`, `name`,
+`services`. This repository is also the app repository (`repository.yaml`):
 
-1. Build the binaries for the machine's architecture and copy `karstd` and `karst` to
-   `homeassistant/karst/bin/<arch>/` (`aarch64` or `amd64`).
-2. Copy `homeassistant/karst` to `/addons/karst` on the Home Assistant machine.
-3. Reload the store, install "Karst", set the relay in the configuration, start it, open
-   the web UI and scan the code with the app.
+1. Settings > Apps > Install app > menu > Repositories, add
+   `https://github.com/cvandend/karst`.
+2. Install "Karst", set the relay in the configuration, start it, open the web UI and scan
+   the code with the app.
+
+The Supervisor pulls `ghcr.io/cvandend/karst-homeassistant:<version>` (amd64 and aarch64).
+The `homeassistant` job of `.github/workflows/build.yml` builds it from the `homeassistant`
+target of `linux/Dockerfile` and pushes it for a version tag. `version` in
+`homeassistant/karst/config.yaml` follows `host/Cargo.toml`; the job fails when they differ
+or `CHANGELOG.md` has no entry. In a fork, change `image` in `config.yaml` and `url` in
+`repository.yaml`.
+
+Local copy instead: remove `image` from `config.yaml`, put `karstd` and `karst` in
+`homeassistant/karst/bin/<arch>/` and copy the folder to `/addons/karst` on the Home
+Assistant machine.
 
 The default service is `http://127.0.0.1:8123`. With TLS on Home Assistant, use the name the
 certificate is for.

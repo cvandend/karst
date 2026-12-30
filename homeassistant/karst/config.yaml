@@ -1,8 +1,11 @@
 name: Karst
-version: "0.11.2"
+version: "0.11.5"
 slug: karst
 description: Reach Home Assistant and other services on this network from the Karst app.
 url: https://github.com/cvandend/karst
+# One image for both architectures, built by .github/workflows/build.yml. The tag is the
+# version. Remove this line to build a local copy from the Dockerfile.
+image: ghcr.io/cvandend/karst-homeassistant
 arch:
   - aarch64
   - amd64
