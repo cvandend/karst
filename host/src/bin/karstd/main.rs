@@ -239,7 +239,7 @@ fn main() -> Result<()> {
         // removing from them. Nothing else can be asked this way.
         extern "C" fn ask(request: *const std::ffi::c_char, out: *mut std::ffi::c_char, size: std::ffi::c_int) -> std::ffi::c_int {
             let request = unsafe { std::ffi::CStr::from_ptr(request) }.to_string_lossy();
-            if !["services", "devices"].contains(&request.as_ref()) && !["service-add ", "service-remove ", "device-remove "].iter().any(|p| request.starts_with(p)) {
+            if !["services", "devices"].contains(&request.as_ref()) && !["service-add ", "service-change ", "service-move ", "service-remove ", "device-remove "].iter().any(|p| request.starts_with(p)) {
                 return 0;
             }
             give(&local_answer(&request), out, size)
@@ -482,6 +482,15 @@ fn local_answer(request: &str) -> String {
                     .map_err(|_| anyhow!("not understood"))
                     .and_then(|v| service_add(v["name"].as_str().unwrap_or(""), v["url"].as_str().unwrap_or(""), v["dir"].as_str().unwrap_or("")))
                     .inspect(|s| log!("services: {} was added at this computer ({})", s.name, s.url))
+            } else if let Some(what) = request.strip_prefix("service-change ") {
+                serde_json::from_str::<serde_json::Value>(what)
+                    .map_err(|_| anyhow!("not understood"))
+                    .and_then(|v| service_change(v["id"].as_str().unwrap_or(""), v["name"].as_str().unwrap_or(""), v["url"].as_str().unwrap_or(""), v["dir"].as_str().unwrap_or("")))
+                    .inspect(|s| log!("services: {} was changed at this computer", s.name))
+            } else if let Some(what) = request.strip_prefix("service-move ") {
+                serde_json::from_str::<serde_json::Value>(what)
+                    .map_err(|_| anyhow!("not understood"))
+                    .and_then(|v| service_move(v["id"].as_str().unwrap_or(""), v["by"].as_i64().unwrap_or(0)))
             } else if let Some(n) = request.strip_prefix("service-remove ") {
                 n.trim().parse::<usize>().map_err(|_| anyhow!("not understood")).and_then(service_remove).inspect(|s| log!("services: {} was removed at this computer", s.name))
             } else {

@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "karst"
-version = "0.11.6"
+version = "0.11.7"
 dependencies = [
  "anyhow",
  "async-trait",

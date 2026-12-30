@@ -11,8 +11,8 @@ android {
         applicationId = "net.getkarst.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 72
-        versionName = "0.20.0"
+        versionCode = 74
+        versionName = "0.20.2"
         // Where computers are looked for that were paired before pairing codes named their
         // relay. Empty for everyone else: set karst.legacyRelay in ~/.gradle/gradle.properties.
         buildConfigField("String", "LEGACY_RELAY", "\"${providers.gradleProperty("karst.legacyRelay").orNull ?: ""}\"")

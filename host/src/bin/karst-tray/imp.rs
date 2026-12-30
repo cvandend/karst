@@ -469,6 +469,9 @@ unsafe extern "system" fn pair_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
 
 const C_LIST: i32 = 101;
 const C_REMOVE: i32 = 102;
+const C_NEW: i32 = 111;
+const C_UP: i32 = 112;
+const C_DOWN: i32 = 113;
 const C_NAME: i32 = 103;
 const C_URL: i32 = 104;
 const C_ADD: i32 = 105;
@@ -523,6 +526,9 @@ fn services() {
         let tab = WS_TABSTOP;
         child("STATIC", "Reachable from paired devices through this computer.", 0, 0, 0, 16, 14, 408, 18);
         child("LISTBOX", "", tab | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32, WS_EX_CLIENTEDGE, C_LIST, 16, 40, 408, 170);
+        child("BUTTON", "Up", tab, 0, C_UP, 16, 218, 60, 28);
+        child("BUTTON", "Down", tab, 0, C_DOWN, 82, 218, 60, 28);
+        child("BUTTON", "New", tab, 0, C_NEW, 236, 218, 90, 28);
         child("BUTTON", "Remove", tab, 0, C_REMOVE, 334, 218, 90, 28);
         child("STATIC", "Name", 0, 0, 0, 16, 266, 70, 18);
         let name = child("EDIT", "", tab | ES_AUTOHSCROLL as u32, WS_EX_CLIENTEDGE, C_NAME, 90, 262, 334, 24);
@@ -532,7 +538,8 @@ fn services() {
         child("STATIC", "terminal: or terminal:command", 0, 0, 0, 90, 340, 334, 18);
         child("STATIC", "Start in", 0, 0, 0, 16, 370, 70, 18);
         let dir = child("EDIT", "", tab | ES_AUTOHSCROLL as u32, WS_EX_CLIENTEDGE, C_DIR, 90, 366, 334, 24);
-        child("BUTTON", "Add", tab | BS_DEFPUSHBUTTON as u32, 0, C_ADD, 334, 402, 90, 28);
+        child("BUTTON", "Add", tab | BS_DEFPUSHBUTTON as u32, 0, C_ADD, 236, 402, 90, 28);
+        child("BUTTON", "Close", tab, 0, 2, 334, 402, 90, 28);
         SendMessageW(dir, 0x00C5 /* EM_LIMITTEXT */, 300, 0);
         SendMessageW(dir, windows_sys::Win32::UI::Controls::EM_SETCUEBANNER, 0, wide("Terminal folder, optional").as_ptr() as LPARAM);
         SendMessageW(name, 0x00C5 /* EM_LIMITTEXT */, 60, 0);
@@ -561,8 +568,42 @@ unsafe fn fill(hwnd: HWND) {
     for service in &list {
         SendMessageW(shown, LB_ADDSTRING, 0, wide(&format!("{}  —  {}{}", service.name, service.url, if service.dir.is_empty() { String::new() } else { format!("  in {}", service.dir) })).as_ptr() as LPARAM);
     }
-    windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(GetDlgItem(hwnd, C_REMOVE), 0);
     *LISTED.lock().unwrap() = list;
+    picked(hwnd);
+}
+
+/// The service that is picked in the list, if one is.
+unsafe fn picked_service(hwnd: HWND) -> Option<Service> {
+    let at = SendMessageW(GetDlgItem(hwnd, C_LIST), LB_GETCURSEL, 0, 0);
+    usize::try_from(at).ok().and_then(|i| LISTED.lock().unwrap().get(i).cloned())
+}
+
+/// A service picked in the list is in the fields, to be changed and saved. Without one the
+/// fields are for a new service.
+unsafe fn picked(hwnd: HWND) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+    let service = picked_service(hwnd);
+    EnableWindow(GetDlgItem(hwnd, C_REMOVE), service.is_some() as i32);
+    EnableWindow(GetDlgItem(hwnd, C_NEW), service.is_some() as i32);
+    let (at, last) = (SendMessageW(GetDlgItem(hwnd, C_LIST), LB_GETCURSEL, 0, 0), LISTED.lock().unwrap().len() as isize - 1);
+    EnableWindow(GetDlgItem(hwnd, C_UP), (service.is_some() && at > 0) as i32);
+    EnableWindow(GetDlgItem(hwnd, C_DOWN), (service.is_some() && at < last) as i32);
+    SetWindowTextW(GetDlgItem(hwnd, C_ADD), wide(if service.is_some() { "Save" } else { "Add" }).as_ptr());
+    if let Some(s) = service {
+        SetWindowTextW(GetDlgItem(hwnd, C_NAME), wide(&s.name).as_ptr());
+        SetWindowTextW(GetDlgItem(hwnd, C_URL), wide(&s.url).as_ptr());
+        SetWindowTextW(GetDlgItem(hwnd, C_DIR), wide(&s.dir).as_ptr());
+    }
+}
+
+/// Nothing picked and empty fields: ready for a new service.
+unsafe fn fresh(hwnd: HWND) {
+    SendMessageW(GetDlgItem(hwnd, C_LIST), LB_SETCURSEL, usize::MAX, 0);
+    for id in [C_NAME, C_URL, C_DIR] {
+        SetWindowTextW(GetDlgItem(hwnd, id), wide("").as_ptr());
+    }
+    picked(hwnd);
+    windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(GetDlgItem(hwnd, C_NAME));
 }
 
 unsafe fn typed(hwnd: HWND, id: i32) -> String {
@@ -582,21 +623,35 @@ unsafe fn add_service(hwnd: HWND) {
         windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(GetDlgItem(hwnd, if name.is_empty() { C_NAME } else { C_URL }));
         return;
     }
-    match ask_services(&format!("service-add {}", serde_json::json!({ "name": name, "url": url, "dir": dir }))) {
+    // With a service picked its entry is changed; otherwise a new one is added.
+    let request = match picked_service(hwnd) {
+        Some(old) => format!("service-change {}", serde_json::json!({ "id": old.id, "name": name, "url": url, "dir": dir })),
+        None => format!("service-add {}", serde_json::json!({ "name": name, "url": url, "dir": dir })),
+    };
+    match ask_services(&request) {
         Ok(_) => {
-            SetWindowTextW(GetDlgItem(hwnd, C_DIR), wide("").as_ptr());
-            SetWindowTextW(GetDlgItem(hwnd, C_NAME), wide("").as_ptr());
-            SetWindowTextW(GetDlgItem(hwnd, C_URL), wide("").as_ptr());
             fill(hwnd);
-            windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(GetDlgItem(hwnd, C_NAME));
+            fresh(hwnd);
         }
         Err(why) => problem(hwnd, &why),
     }
 }
 
+/// Moves the picked service one place up or down, and keeps it picked.
+unsafe fn move_service(hwnd: HWND, by: i64) {
+    let Some(service) = picked_service(hwnd) else { return };
+    if let Err(why) = ask_services(&format!("service-move {}", serde_json::json!({ "id": service.id, "by": by }))) {
+        problem(hwnd, &why);
+    }
+    fill(hwnd);
+    if let Some(at) = LISTED.lock().unwrap().iter().position(|s| s.id == service.id) {
+        SendMessageW(GetDlgItem(hwnd, C_LIST), LB_SETCURSEL, at, 0);
+    }
+    picked(hwnd);
+}
+
 unsafe fn remove_service(hwnd: HWND) {
-    let at = SendMessageW(GetDlgItem(hwnd, C_LIST), LB_GETCURSEL, 0, 0);
-    let Some(service) = usize::try_from(at).ok().and_then(|i| LISTED.lock().unwrap().get(i).cloned()) else { return };
+    let Some(service) = picked_service(hwnd) else { return };
     if MessageBoxW(hwnd, wide(&format!("Remove {}?", service.name)).as_ptr(), wide("Karst").as_ptr(), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return;
     }
@@ -611,6 +666,7 @@ unsafe fn remove_service(hwnd: HWND) {
         None => {}
     }
     fill(hwnd);
+    fresh(hwnd);
 }
 
 unsafe extern "system" fn services_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -618,16 +674,16 @@ unsafe extern "system" fn services_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         WM_COMMAND => {
             let (id, what) = ((w & 0xFFFF) as i32, ((w >> 16) & 0xFFFF) as u32);
             match id {
-                // Enter adds, Esc closes.
+                // Enter adds or saves, Esc closes.
                 C_ADD | 1 => add_service(hwnd),
+                C_NEW => fresh(hwnd),
+                C_UP => move_service(hwnd, -1),
+                C_DOWN => move_service(hwnd, 1),
                 2 => {
                     DestroyWindow(hwnd);
                 }
                 C_REMOVE => remove_service(hwnd),
-                C_LIST if what == LBN_SELCHANGE => {
-                    let picked = SendMessageW(GetDlgItem(hwnd, C_LIST), LB_GETCURSEL, 0, 0) >= 0;
-                    windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(GetDlgItem(hwnd, C_REMOVE), picked as i32);
-                }
+                C_LIST if what == LBN_SELCHANGE => picked(hwnd),
                 _ => {}
             }
         }
@@ -745,10 +801,7 @@ unsafe extern "system" fn devices_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARA
                     DestroyWindow(hwnd);
                 }
                 C_REMOVE => remove_device(hwnd),
-                C_LIST if what == LBN_SELCHANGE => {
-                    let picked = SendMessageW(GetDlgItem(hwnd, C_LIST), LB_GETCURSEL, 0, 0) >= 0;
-                    windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(GetDlgItem(hwnd, C_REMOVE), picked as i32);
-                }
+                C_LIST if what == LBN_SELCHANGE => picked(hwnd),
                 _ => {}
             }
         }

@@ -545,6 +545,32 @@ pub fn service_add(name: &str, url: &str, dir: &str) -> Result<Service> {
     Ok(service)
 }
 
+/// Changes the name, the address or the folder of a service. It keeps its id, so the devices
+/// know it as the same one.
+pub fn service_change(id: &str, name: &str, url: &str, dir: &str) -> Result<Service> {
+    let mut state = load_state()?;
+    let at = state.services.iter().position(|s| s.id == id).ok_or_else(|| anyhow!("that service is no longer there"))?;
+    // Checked like a new one, against the others.
+    let others: Vec<Service> = state.services.iter().filter(|s| s.id != id).cloned().collect();
+    let changed = Service { id: id.to_string(), ..service_new(&others, name, url, dir)? };
+    state.services[at] = changed.clone();
+    save_state(&state)?;
+    Ok(changed)
+}
+
+/// Moves a service one place up (-1) or down (1) in the list, which is the order the devices
+/// show them in. At the end of the list nothing happens.
+pub fn service_move(id: &str, by: i64) -> Result<Service> {
+    let mut state = load_state()?;
+    let at = state.services.iter().position(|s| s.id == id).ok_or_else(|| anyhow!("that service is no longer there"))?;
+    let to = at as i64 + by.signum();
+    if to >= 0 && (to as usize) < state.services.len() {
+        state.services.swap(at, to as usize);
+        save_state(&state)?;
+    }
+    Ok(state.services[if to >= 0 && (to as usize) < state.services.len() { to as usize } else { at }].clone())
+}
+
 /// Takes the service with this number, counted from one as `karst services` lists them, off the list.
 pub fn service_remove(n: usize) -> Result<Service> {
     let mut state = load_state()?;

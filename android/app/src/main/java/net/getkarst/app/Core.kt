@@ -151,6 +151,8 @@ class Store(context: Context) {
     }
 
     fun add(host: Host) = save(hosts().filter { it.id != host.id } + host)
+    /** The order of the list, as the person arranged it. A computer that is not named stays last. */
+    fun reorder(ids: List<String>) = save(hosts().sortedBy { h -> ids.indexOf(h.id).let { if (it < 0) Int.MAX_VALUE else it } })
     fun remove(host: Host) {
         save(hosts().filter { it.id != host.id })
         prefs.edit().remove("services.${host.id}").apply()

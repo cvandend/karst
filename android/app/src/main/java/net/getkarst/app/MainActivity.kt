@@ -70,6 +70,12 @@ import android.os.SystemClock
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -181,6 +187,7 @@ class MainActivity : FragmentActivity() {
                     Home(
                         hosts, store, lock, onOpen = { open = it }, onService = { h, s -> if (s.terminal) shell = h to s else if (s.web) page = h to s }, onSettings = { settings = true }, onLockChanged = { secure() },
                         onAdd = { store.add(it); hosts = store.hosts() }, onRemove = { Forwards.closeHost(this, it.id); store.remove(it); hosts = store.hosts() },
+                        onReorder = { store.reorder(it.map { h -> h.id }); hosts = store.hosts() },
                     )
                 }
                 if (locked) {
@@ -228,9 +235,17 @@ class MainActivity : FragmentActivity() {
 @Composable
 private fun Home(
     hosts: List<Host>, store: Store, lock: Lock, onOpen: (Host) -> Unit, onService: (Host, Service) -> Unit, onSettings: () -> Unit, onLockChanged: () -> Unit,
-    onAdd: (Host) -> Unit, onRemove: (Host) -> Unit,
+    onAdd: (Host) -> Unit, onRemove: (Host) -> Unit, onReorder: (List<Host>) -> Unit,
 ) {
     val context = LocalContext.current
+    // Holding a computer lifts it; dragging moves it up or down the list. While it is held the
+    // list is shown in the order of the moment, and letting go keeps that order.
+    var order by remember(hosts) { mutableStateOf(hosts) }
+    var lifted by remember { mutableStateOf<String?>(null) }
+    var liftedBy by remember { mutableStateOf(0f) }
+    val heights = remember { mutableMapOf<String, Int>() }
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val gap = with(androidx.compose.ui.platform.LocalDensity.current) { 12.dp.toPx() }
     // What each computer offers on its network: as it last said, and asked again now.
     var services by remember { mutableStateOf(hosts.associate { it.id to store.services(it.id) }) }
     // The computers that have no screen to open: they only offer services.
@@ -288,8 +303,10 @@ private fun Home(
     // The lock is offered once, the first time Karst is opened.
     var offer by remember { mutableStateOf(!lock.offered && !lock.on) }
     var choosingPin by remember { mutableStateOf(false) }
-    var adding by remember { mutableStateOf(false) }
-    var scanned by remember { mutableStateOf("") }
+    // Kept when Android puts the app away, as it may while the browser is open for signing in:
+    // the sheet and its code are still there on the way back.
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var scanned by rememberSaveable { mutableStateOf("") }
     var removing by remember { mutableStateOf<Host?>(null) }
     // The SSH or TCP service whose port on this phone is shown.
     var forwarding by remember { mutableStateOf<Pair<Host, Service>?>(null) }
@@ -341,15 +358,40 @@ private fun Home(
                     color = StoneLight, fontSize = 16.sp, lineHeight = 22.sp,
                 )
             }
-            hosts.forEach { host ->
+            order.forEach { host -> key(host.id) {
+                val held = lifted == host.id
                 Surface(
-                    color = Panel, shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    color = Panel, shape = RoundedCornerShape(14.dp), shadowElevation = if (held) 10.dp else 0.dp,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
+                        .zIndex(if (held) 1f else 0f)
+                        .offset { IntOffset(0, if (held) liftedBy.toInt() else 0) }
+                        .onSizeChanged { heights[host.id] = it.height }
+                        .pointerInput(host.id) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { lifted = host.id; liftedBy = 0f; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) },
+                                onDragEnd = { lifted = null; liftedBy = 0f; if (order != hosts) onReorder(order) },
+                                onDragCancel = { lifted = null; liftedBy = 0f; if (order != hosts) onReorder(order) },
+                            ) { change, drag ->
+                                change.consume()
+                                liftedBy += drag.y
+                                // Past the middle of a neighbour, the two change places.
+                                while (true) {
+                                    val at = order.indexOfFirst { it.id == host.id }
+                                    val to = if (liftedBy > 0) at + 1 else at - 1
+                                    val step = (order.getOrNull(to)?.let { heights[it.id] } ?: break) + gap
+                                    if (kotlin.math.abs(liftedBy) < step / 2) break
+                                    order = order.toMutableList().apply { add(to, removeAt(at)) }
+                                    liftedBy -= if (to > at) step else -step
+                                }
+                            }
+                        },
                 ) {
                     Column {
                         val screen = host.id !in blind
                         val shown = host.id in expanded
                         Row(Modifier.fillMaxWidth().clickable {
+                            // Letting go after holding is not a tap.
+                            if (lifted != null) return@clickable
                             expanded = if (shown) expanded - host.id else expanded + host.id
                             store.setExpanded(expanded)
                         }.padding(start = 18.dp, top = 6.dp, bottom = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -394,7 +436,7 @@ private fun Home(
                         }
                     }
                 }
-            }
+            } }
         }
       }
         ExtendedFloatingActionButton(
@@ -493,8 +535,10 @@ private fun ForwardSheet(host: Host, service: Service, onClose: () -> Unit) {
 private fun AddSheet(scanned: String, onPaired: (List<Host>) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var code by remember { mutableStateOf(scanned) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var code by rememberSaveable { mutableStateOf(scanned) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    // A scanned code is tried once, not again when the sheet comes back.
+    var tried by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     // A browser that asks for this phone's computers, by the name it gave, until the answer.
     var asking by remember { mutableStateOf<String?>(null) }
@@ -536,7 +580,7 @@ private fun AddSheet(scanned: String, onPaired: (List<Host>) -> Unit) {
         )
     }
     // A scanned code needs no further tap.
-    LaunchedEffect(Unit) { if (scanned.isNotBlank()) go() }
+    LaunchedEffect(Unit) { if (scanned.isNotBlank() && !tried) { tried = true; go() } }
     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 28.dp)) {
         Text("Add a computer", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         Text(
@@ -544,7 +588,17 @@ private fun AddSheet(scanned: String, onPaired: (List<Host>) -> Unit) {
             fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
         )
         OutlinedTextField(code, { code = it; error = null }, label = { Text("Pairing code") }, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
+        // A relay that wants an account said no: the way to the account is right here, and the
+        // code stays in its field for the next try.
+        val account = if (error != null && Account.site.isNotEmpty()) Account.problem else ""
+        // Signed in meanwhile: the old refusal no longer stands.
+        LaunchedEffect(Account.email) { if (Account.email.isNotEmpty() && error == Account.text("signed-out")) error = null }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp)) }
+        if (account == "signed-out" || account == "no-subscription") {
+            Button(onClick = { if (account == "signed-out") Account.signIn(context) else Account.open(context) }, modifier = Modifier.padding(top = 12.dp)) {
+                Text(if (account == "signed-out") "Sign in" else "Account")
+            }
+        }
         Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(onClick = {
                 val clip = (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip

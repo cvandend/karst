@@ -620,6 +620,12 @@ static NSImage *karst_mark(void) {
     NSTextField *_url;
     NSTextField *_dir;
     NSButton *_remove;
+    // Services: the button that adds or saves, the ones that move a service, and the one that
+    // lets go of the picked service.
+    NSButton *_add;
+    NSButton *_up;
+    NSButton *_down;
+    NSButton *_fresh;
     // The paired devices window: who may connect to this Mac.
     NSWindow *_devicesWindow;
     NSArray *_devices;
@@ -756,7 +762,7 @@ static NSImage *karst_mark(void) {
 - (void)reloadServices {
     _services = [self listed];
     [_table reloadData];
-    _remove.enabled = NO;
+    [self pickedChanged];
 }
 
 // karstd's reasons start small, as they do in the terminal.
@@ -780,17 +786,65 @@ static NSImage *karst_mark(void) {
         return;
     }
     NSString *dir = [_dir.stringValue stringByTrimmingCharactersInSet:blank];
-    NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"name": name, @"url": url, @"dir": dir} options:0 error:nil];
-    NSString *reply = [self ask:[@"service-add " stringByAppendingString:[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]]];
+    // With a service picked its entry is changed; otherwise a new one is added.
+    NSDictionary *old = [self pickedService];
+    NSDictionary *what = old ? @{@"id": old[@"id"] ?: @"", @"name": name, @"url": url, @"dir": dir} : @{@"name": name, @"url": url, @"dir": dir};
+    NSData *json = [NSJSONSerialization dataWithJSONObject:what options:0 error:nil];
+    NSString *reply = [self ask:[(old ? @"service-change " : @"service-add ") stringByAppendingString:[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]]];
     if (!reply || [reply hasPrefix:@"error"]) {
         [self problem:reply];
         return;
     }
+    [self reloadServices];
+    [self freshService:nil];
+}
+
+// The service that is picked in the list, if one is.
+- (NSDictionary *)pickedService {
+    NSInteger row = _table.selectedRow;
+    if (row < 0 || row >= (NSInteger)_services.count || ![_services[row] isKindOfClass:NSDictionary.class]) return nil;
+    return _services[row];
+}
+
+// A service picked in the list is in the fields, to be changed and saved. Without one the
+// fields are for a new service.
+- (void)pickedChanged {
+    NSDictionary *service = [self pickedService];
+    NSInteger row = _table.selectedRow;
+    _remove.enabled = service != nil;
+    _fresh.enabled = service != nil;
+    _up.enabled = service != nil && row > 0;
+    _down.enabled = service != nil && row < (NSInteger)_services.count - 1;
+    _add.title = service ? @"Save" : @"Add";
+    if (service) {
+        _name.stringValue = [service[@"name"] isKindOfClass:NSString.class] ? service[@"name"] : @"";
+        _url.stringValue = [service[@"url"] isKindOfClass:NSString.class] ? service[@"url"] : @"";
+        _dir.stringValue = [service[@"dir"] isKindOfClass:NSString.class] ? service[@"dir"] : @"";
+    }
+}
+
+// Nothing picked and empty fields: ready for a new service.
+- (void)freshService:(id)sender {
+    [_table deselectAll:nil];
     _name.stringValue = @"";
     _url.stringValue = @"";
     _dir.stringValue = @"";
-    [self reloadServices];
+    [self pickedChanged];
     [_servicesWindow makeFirstResponder:_name];
+}
+
+// Moves the picked service one place up or down, and keeps it picked.
+- (void)moveService:(NSButton *)sender {
+    NSDictionary *service = [self pickedService];
+    if (!service) return;
+    NSString *ident = service[@"id"] ?: @"";
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"id": ident, @"by": @(sender == _up ? -1 : 1)} options:0 error:nil];
+    NSString *reply = [self ask:[@"service-move " stringByAppendingString:[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]]];
+    if (!reply || [reply hasPrefix:@"error"]) [self problem:reply];
+    [self reloadServices];
+    NSUInteger at = [_services indexOfObjectPassingTest:^BOOL(id s, NSUInteger i, BOOL *stop) { return [s isKindOfClass:NSDictionary.class] && [s[@"id"] isEqual:ident]; }];
+    if (at != NSNotFound) [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:at] byExtendingSelection:NO];
+    [self pickedChanged];
 }
 
 - (void)removeService:(id)sender {
@@ -838,7 +892,7 @@ static NSImage *karst_mark(void) {
 }
 
 - (void)tableViewSelectionDidChange:(NSNotification *)note {
-    _remove.enabled = _table.selectedRow >= 0;
+    if (note.object == _table) [self pickedChanged];
     _unpair.enabled = _devicesTable.selectedRow >= 0;
 }
 
@@ -992,8 +1046,12 @@ static NSImage *karst_mark(void) {
         _dir.placeholderString = @"Terminal folder, optional";
         hint.textColor = NSColor.secondaryLabelColor;
         hint.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
-        NSButton *add = [NSButton buttonWithTitle:@"Add" target:self action:@selector(addService:)];
-        add.keyEquivalent = @"\r";
+        _add = [NSButton buttonWithTitle:@"Add" target:self action:@selector(addService:)];
+        _add.keyEquivalent = @"\r";
+        // Add or Save, then Close at the far right, as in the Windows tray. Esc closes too.
+        NSButton *close = [NSButton buttonWithTitle:@"Close" target:nil action:@selector(performClose:)];
+        close.keyEquivalent = @"\033";
+        NSStackView *add = [NSStackView stackViewWithViews:@[_add, close]];
         NSGridView *grid = [NSGridView gridViewWithViews:@[
             @[[NSTextField labelWithString:@"Name"], _name],
             @[[NSTextField labelWithString:@"Address"], _url],
@@ -1014,10 +1072,11 @@ static NSImage *karst_mark(void) {
         // Remove sits under the list's right end.
         NSView *gap = [NSView new];
         [gap setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
-        // Remove, then Close at the far right, as in the paired devices window. Esc closes too.
-        NSButton *close = [NSButton buttonWithTitle:@"Close" target:nil action:@selector(performClose:)];
-        close.keyEquivalent = @"\033";
-        NSStackView *under = [NSStackView stackViewWithViews:@[gap, _remove, close]];
+        // Under the list: moving the picked service at the left, New and Remove at the right.
+        _up = [NSButton buttonWithTitle:@"Up" target:self action:@selector(moveService:)];
+        _down = [NSButton buttonWithTitle:@"Down" target:self action:@selector(moveService:)];
+        _fresh = [NSButton buttonWithTitle:@"New" target:self action:@selector(freshService:)];
+        NSStackView *under = [NSStackView stackViewWithViews:@[_up, _down, gap, _fresh, _remove]];
         [under.widthAnchor constraintEqualToConstant:440].active = YES;
         NSStackView *stack = [NSStackView stackViewWithViews:@[about, scroll, under, grid]];
         stack.orientation = NSUserInterfaceLayoutOrientationVertical;

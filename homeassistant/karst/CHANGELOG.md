@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.7
+
+- Host 0.11.7: a service can be changed and moved in the list without getting a new id. No other change for Home Assistant.
+
 ## 0.11.6
 
 - Stops cleanly when Home Assistant stops the app (no more "error" state after a stop).
