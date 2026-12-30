@@ -4,7 +4,7 @@
 
 # Karst
 
-A self-hosted remote desktop powered by WebRTC. Stream your Windows or macOS screen to a browser or Android app with full mouse, keyboard, clipboard, and file transfer support. Hosts (including Linux) can also act as tunnel endpoints—exposing internal HTTP/HTTPS web apps inside the app and forwarding SSH or other TCP services to a local port on your phone. (iOS coming soon.)
+A self-hosted remote desktop powered by WebRTC. Stream your Windows or macOS screen to a browser or Android app with full mouse, keyboard, clipboard, and file transfer support. Hosts (including Linux) can also act as tunnel endpoints—exposing internal HTTP/HTTPS web apps inside the app and forwarding SSH or other TCP services to a local port on your phone, for an SSH client such as [ConnectBot](https://connectbot.org/). (iOS coming soon.)
 
 Hosts also serve persistent terminals of their own. Everything between host and client is
 end-to-end encrypted, with a post-quantum key exchange in the Android app
@@ -320,36 +320,31 @@ the QR code in the app. The code includes the relay address.
 
 ### 5. Web client (optional)
 
-`web/` is five static files (`index.html`, `karst.js`, `karst.css`, `qr.js`, `karst.svg`, about
-80 kB) with no build step and no server side. Requirements for the host:
+The web client is a static page in `web/`. There is no build step and no server side: the page
+talks to the relay over WebSocket and to the host over WebRTC. It needs HTTPS (or `localhost`)
+and the address of your relay.
 
-- HTTPS, or `localhost`. WebCrypto and the clipboard need a secure context.
-- Files served with their usual content types; `karst.js` and `qr.js` are ES modules.
-- No headers, rewrites or cookies needed. The page talks to the relay over WebSocket and to
-  the host over WebRTC; nothing goes back to the server it came from.
+**On the relay (simplest).** `server/wrangler.jsonc` lists `web/` as static assets, so the
+`npx wrangler deploy` of step 1 already serves the client at the relay's address. Nothing else
+to do.
 
-The page has to know the relay before the first host is paired, for the QR hand-over. It takes
-the address from, in this order: a host it already has, the `karst-relay` line in `index.html`,
-or the server it came from if that answers `GET /v1/hello` with `karst-relay`.
-
-`tools/web.py` writes a copy with the `karst-relay` line filled in:
+**On any other static host.** Write a copy that knows your relay, then upload `dist/web`
+(nginx, Caddy, GitHub Pages, ...):
 
 ```
 python tools/web.py wss://your-relay.example dist/web
 ```
 
-It refuses an address with a relay key (`#...`): the key would be readable by every visitor.
-Releases carry the unpatched files as `karst-web.zip`; there, set the line by hand:
+Without the repository, take `karst-web.zip` from a release and set the relay in `index.html`:
 
 ```html
 <meta name="karst-relay" content="wss://your-relay.example">
 ```
 
-**Any static host.** Upload the contents of `dist/web` (nginx, Caddy, GitHub Pages, S3 behind
-HTTPS, ...).
+Do not put a relay key (`#...`) in that address: every visitor could read it.
 
-**Cloudflare Workers, own address.** An assets-only Worker next to the relay. Put the config in
-`server/web.local.jsonc` (`*.local.jsonc` is git-ignored):
+**On Cloudflare, under its own name.** An assets-only Worker. Save this as
+`server/web.local.jsonc` (`*.local.jsonc` is git-ignored) and deploy it after `tools/web.py`:
 
 ```jsonc
 {
@@ -363,18 +358,13 @@ HTTPS, ...).
 ```
 
 ```
-python tools/web.py wss://your-relay.example dist/web
 npx wrangler deploy --config server/web.local.jsonc
 ```
 
-Run both again after every change to `web/`. The API token needs Workers Scripts: Edit, and
-Workers Routes: Edit plus DNS: Edit on the zone for a custom domain.
+The API token needs Workers Scripts: Edit, plus Workers Routes: Edit and DNS: Edit on the zone
+for a custom domain. Run `tools/web.py` and the deploy again after every change to `web/`.
 
-**Cloudflare Workers, on the relay.** `server/wrangler.jsonc` lists `web/` as static assets, so
-`npx wrangler deploy` in `server/` serves the client at the relay's own address. `/v1/*` stays
-the Worker's, and the page finds the relay through `/v1/hello`, so no patching is needed.
-
-**Local.**
+**Locally, to try it.**
 
 ```
 cd web
@@ -383,33 +373,28 @@ python -m http.server 8377 --bind 127.0.0.1
 
 #### Pairing
 
-Open the page and choose **Add computer**.
+Open the page and choose **Add computer**. It shows a QR code: scan it with the Android app
+(**Add a computer**) on a phone that is already paired, and confirm. The phone passes on its
+hosts. Without a phone, paste the code that `karst pair` prints.
 
-- QR hand-over: the page shows a QR code. Scan it with the Android app (**Add a computer**) on
-  a phone that is already paired. After a confirmation the phone passes on its hosts and a
-  signed note, valid 30 days, that each host accepts on the browser's first connection.
-- Pairing code: paste the text that `karst pair` prints.
+**Log out** removes everything from the browser (hosts, settings, device key) and tells each
+host that is online to drop the browser from its device list. A host that was offline keeps
+the entry until `karst unpair`; without the key it cannot be used.
 
-**Log out** removes the hosts, the notes, the settings and the device key from the browser.
-Before that it sends each host that is online a signed `forget` message
-(`karst1|forget|<hostId>|<nonce>`), and the host takes the browser off its device list (host
-0.6.10 or later). A host that is offline keeps the entry until `karst unpair`; without the key
-it cannot be used. Removing a single host from the list does the same for that host.
+#### What it can do
 
-#### Storage and trust
+Screen, zoom, sound, mouse, touch, keyboard, clipboard, file transfer, terminals, quality,
+screen choice, lock, restart, Ctrl+Alt+Del and wake-on-LAN through another paired host.
 
-The device key is a non-extractable P-256 key in IndexedDB; paired hosts are kept in
-`localStorage`. Clearing site data removes both, and the browser has to be paired again. Whoever
-serves the page controls the code that uses the key, so host it yourself.
+Not in the web client: web page and port services, single-window mode, passing hosts on to
+other devices, and relays with `RELAY_KEY` (a browser cannot set the `Authorization` header on
+a WebSocket).
 
-#### Coverage
+#### Trust
 
-Covered: screen, zoom, sound, mouse, touch, keyboard, clipboard, file transfer (remote file browser
-with search and sorting, drag and drop to send), terminals, quality, screen choice, lock, restart, Ctrl+Alt+Del,
-wake-on-LAN through another paired host. A file is written straight to disk where the browser has
-`showSaveFilePicker` (Chromium); elsewhere it is held in memory until it is complete. Not covered:
-single-window mode, passing hosts on to other devices, relays with `RELAY_KEY` (a browser cannot set the
-`Authorization` header on a WebSocket).
+The device key is a non-extractable P-256 key in IndexedDB; clearing site data removes it and
+the browser has to be paired again. Whoever serves the page controls the code that uses the
+key, so host it yourself.
 
 ### 6. Services (optional)
 
@@ -518,7 +503,10 @@ To use GitHub Releases of a fork instead, attach the files in `out` to a release
 `v<version>` and build with `KARST_RELEASES=https://github.com/<owner>/<repo>/releases`.
 
 `python tools/package.py out` adds the packages for a first install to `out`
-(`karst-windows-x64.zip`, `karst-macos-arm64.tar.gz`, `karst-web.zip`).
+(`karst-windows-x64.zip`, `karst-macos-arm64.tar.gz`, `karst-web.zip`). With the signed app in
+`out` as `karst-android-<version>.apk`, it also writes `karst-android.apk`, so that
+`https://github.com/<owner>/<repo>/releases/latest/download/karst-android.apk` always gives the
+newest app.
 
 ## Continuous integration
 

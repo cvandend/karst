@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Makes the packages for a first install from a folder written by `karst release make`:
 karst-windows-x64.zip and karst-macos-arm64.tar.gz, with the same programs an installed Karst
-fetches when it updates itself, and karst-web.zip, the web client for any static host.
+fetches when it updates itself, karst-web.zip, the web client for any static host, and
+karst-android.apk, a copy of the karst-android-VERSION.apk in the folder under a fixed name.
 
     python tools/package.py RELEASE_FOLDER
 """
@@ -43,6 +44,14 @@ def main(folder):
             add("Karst.icns", read(os.path.join(ROOT, "host", "mac", "Karst.icns")), 0o644)
             for n in EXTRA:
                 add(n, read(os.path.join(ROOT, n)), 0o644)
+        made.append(path)
+    # The app under a name without a version, so that one address always gives the newest:
+    # https://github.com/OWNER/REPO/releases/latest/download/karst-android.apk
+    apks = [n for n in sorted(os.listdir(folder)) if n.startswith("karst-android-") and n.endswith(".apk")]
+    if apks:
+        path = os.path.join(folder, "karst-android.apk")
+        with open(path, "wb") as f:
+            f.write(read(os.path.join(folder, apks[-1])))
         made.append(path)
     # The web client as it is in the repository: whoever hosts it names their relay in index.html.
     web = os.path.join(ROOT, "web")

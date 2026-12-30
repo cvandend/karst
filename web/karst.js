@@ -848,8 +848,10 @@ function learnTerminals(host) {
     state: () => {},
     services: (list, screen) => {
       const now = list.filter(isTerminal).map(({ id, name, url }) => ({ id, name, url }));
+      const pages = list.length - now.length;
       tunnel.close();
-      if (JSON.stringify(now) === JSON.stringify(terminalsOf(host)) && screen === hasScreen(host)) return;
+      if (JSON.stringify(now) === JSON.stringify(terminalsOf(host)) && screen === hasScreen(host) && pages === Store.get(`pages.${host.id}`, 0)) return;
+      Store.set(`pages.${host.id}`, pages);
       Store.set(`terminals.${host.id}`, now);
       Store.set(`screen.${host.id}`, screen);
       if (!$("home").hidden) listHosts();
@@ -1088,7 +1090,7 @@ function listHosts() {
     };
     // Its screen comes first, a row like any other.
     if (shown && hasScreen(host)) row(ICONS.Computer, "Screen", () => connect(host));
-    if (shown && !hasScreen(host) && !terminalsOf(host).length) li.append(Object.assign(document.createElement("p"), { className: "none", textContent: "No terminals." }));
+    if (shown && !hasScreen(host) && !terminalsOf(host).length) li.append(Object.assign(document.createElement("p"), { className: "none", textContent: Store.get(`pages.${host.id}`, 0) ? "Web pages open in the Android app only." : "No services." }));
     // Its terminals, each opened with a click.
     for (const service of shown ? terminalsOf(host) : []) {
       row(ICONS.Prompt, service.name, () => openShell(host, service));
