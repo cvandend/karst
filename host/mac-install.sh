@@ -9,7 +9,8 @@ cd "$(dirname "$0")"
 
 APP="$HOME/Applications/Karst.app"
 DATA="$HOME/Library/Application Support/Karst"
-AGENT="$HOME/Library/LaunchAgents/net.zorglub.karst.plist"
+ID="net.getkarst.app"
+AGENT="$HOME/Library/LaunchAgents/$ID.plist"
 KEYCHAIN="$DATA/signing.keychain-db"
 PASS_FILE="$DATA/signing.pass"
 NAME="Karst Local Signing"
@@ -57,7 +58,15 @@ if ! security list-keychains -d user | grep -q "signing.keychain-db"; then
   security list-keychains -d user | sed 's/^ *"//; s/"$//' | { cat; echo "$KEYCHAIN"; } | tr '\n' '\0' | xargs -0 security list-keychains -d user -s
 fi
 
-launchctl bootout "gui/$(id -u)/net.zorglub.karst" 2>/dev/null || true
+launchctl bootout "gui/$(id -u)/$ID" 2>/dev/null || true
+# An install under an earlier identifier: its agent starts the same program, so it goes. macOS
+# asks for Screen Recording and Accessibility again, because it knew Karst by that identifier.
+for old in "$HOME/Library/LaunchAgents/"*.plist; do
+  [ -f "$old" ] && [ "$old" != "$AGENT" ] && grep -q "$APP/Contents/MacOS/karstd" "$old" || continue
+  launchctl bootout "gui/$(id -u)/$(basename "$old" .plist)" 2>/dev/null || true
+  rm -f "$old"
+  echo "removed the earlier start entry $(basename "$old")"
+done
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/karstd" "$APP/Contents/MacOS/karstd"
@@ -69,7 +78,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>net.zorglub.karst</string>
+  <key>CFBundleIdentifier</key><string>$ID</string>
   <key>CFBundleName</key><string>Karst</string>
   <key>CFBundleDisplayName</key><string>Karst</string>
   <key>CFBundleExecutable</key><string>karstd</string>
@@ -82,15 +91,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-codesign --force --sign "$NAME" --keychain "$KEYCHAIN" --identifier net.zorglub.karst.cli "$APP/Contents/MacOS/karst"
-codesign --force --sign "$NAME" --keychain "$KEYCHAIN" --identifier net.zorglub.karst "$APP"
+codesign --force --sign "$NAME" --keychain "$KEYCHAIN" --identifier "$ID.cli" "$APP/Contents/MacOS/karst"
+codesign --force --sign "$NAME" --keychain "$KEYCHAIN" --identifier "$ID" "$APP"
 codesign --verify --strict "$APP" && echo "signed: $(codesign -d -r- "$APP" 2>&1 | grep designated | cut -c1-110)"
 
 cat > "$AGENT" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>net.zorglub.karst</string>
+  <key>Label</key><string>$ID</string>
   <key>ProgramArguments</key><array><string>$APP/Contents/MacOS/karstd</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

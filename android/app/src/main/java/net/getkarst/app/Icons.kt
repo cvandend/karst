@@ -1,4 +1,4 @@
-package net.zorglub.karst
+package net.getkarst.app
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor

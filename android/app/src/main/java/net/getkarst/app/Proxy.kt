@@ -1,4 +1,4 @@
-package net.zorglub.karst
+package net.getkarst.app
 
 import android.util.Base64
 import java.io.BufferedInputStream

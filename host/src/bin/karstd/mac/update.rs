@@ -25,7 +25,8 @@ const SKIP: &str = "update-skip.txt";
 const EVERY: Duration = Duration::from_secs(6 * 3600);
 const TRIAL: Duration = Duration::from_secs(180);
 const SIGNATURE: &str = "Karst Local Signing";
-const LABEL: &str = "net.zorglub.karst";
+/// The app's identifier, which is also the name launchd knows it by.
+const LABEL: &str = "net.getkarst.app";
 
 static BUSY_NOW: AtomicBool = AtomicBool::new(false);
 static LOOK: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
@@ -91,6 +92,17 @@ fn place(from: &Path, app: &Path, names: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// The identifier this app was installed under. macOS ties the permissions it gave to it, so
+/// an update signs with the one that is there, also when a newer installer uses another.
+fn identity(app: &Path) -> String {
+    let plist = app.join("Contents/Info.plist");
+    std::process::Command::new("/usr/bin/plutil").args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"]).arg(&plist).output().ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+        .unwrap_or_else(|| LABEL.to_string())
+}
+
 /// Signs the app with this Mac's own signature for Karst, as the installer did.
 fn sign(app: &Path, data: &Path, version: &str) -> Result<()> {
     let keychain = data.join("signing.keychain-db");
@@ -103,8 +115,9 @@ fn sign(app: &Path, data: &Path, version: &str) -> Result<()> {
     run("/usr/bin/plutil", &["-replace", "CFBundleVersion", "-string", version, plist])?;
     run("/usr/bin/security", &["unlock-keychain", "-p", pass.trim(), keychain])?;
     let cli = app.join("Contents/MacOS/karst");
-    run("/usr/bin/codesign", &["--force", "--sign", SIGNATURE, "--keychain", keychain, "--identifier", "net.zorglub.karst.cli", cli.to_str().unwrap_or_default()])?;
-    run("/usr/bin/codesign", &["--force", "--sign", SIGNATURE, "--keychain", keychain, "--identifier", LABEL, app_text])?;
+    let id = identity(app);
+    run("/usr/bin/codesign", &["--force", "--sign", SIGNATURE, "--keychain", keychain, "--identifier", &format!("{id}.cli"), cli.to_str().unwrap_or_default()])?;
+    run("/usr/bin/codesign", &["--force", "--sign", SIGNATURE, "--keychain", keychain, "--identifier", &id, app_text])?;
     run("/usr/bin/codesign", &["--verify", "--strict", app_text])
 }
 
@@ -234,7 +247,7 @@ fn watch(app: &Path) -> Result<()> {
     skip(&data, p["n"].as_u64().unwrap_or(0));
     std::fs::remove_file(data.join(PENDING))?;
     let uid = String::from_utf8_lossy(&std::process::Command::new("/usr/bin/id").arg("-u").output()?.stdout).trim().to_string();
-    run("/bin/launchctl", &["kickstart", "-k", &format!("gui/{uid}/{LABEL}")])
+    run("/bin/launchctl", &["kickstart", "-k", &format!("gui/{uid}/{}", identity(app))])
 }
 
 /// For trying the update out: `fetch` only fetches and says what it found.

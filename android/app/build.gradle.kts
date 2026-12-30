@@ -4,15 +4,15 @@ plugins {
 }
 
 android {
-    namespace = "net.zorglub.karst"
+    namespace = "net.getkarst.app"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "net.zorglub.karst"
+        applicationId = "net.getkarst.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 71
-        versionName = "0.19.3"
+        versionCode = 72
+        versionName = "0.20.0"
         // Where computers are looked for that were paired before pairing codes named their
         // relay. Empty for everyone else: set karst.legacyRelay in ~/.gradle/gradle.properties.
         buildConfigField("String", "LEGACY_RELAY", "\"${providers.gradleProperty("karst.legacyRelay").orNull ?: ""}\"")

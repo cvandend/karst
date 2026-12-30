@@ -1,4 +1,4 @@
-package net.zorglub.karst
+package net.getkarst.app
 
 import android.annotation.SuppressLint
 import android.content.ClipData

@@ -1,4 +1,4 @@
-package net.zorglub.karst
+package net.getkarst.app
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -170,7 +170,7 @@ object Forwards {
 class ForwardService : AndroidService() {
     companion object {
         private const val CHANNEL = "forward"
-        private const val STOP = "net.zorglub.karst.FORWARD_STOP"
+        private const val STOP = "net.getkarst.app.FORWARD_STOP"
 
         /** Starts, renews or ends the notification to match the open ports. */
         fun sync(context: Context) {

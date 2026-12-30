@@ -1,4 +1,4 @@
-package net.zorglub.karst
+package net.getkarst.app
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable

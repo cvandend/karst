@@ -1,4 +1,4 @@
-package net.zorglub.karst
+package net.getkarst.app
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -23,7 +23,7 @@ import android.os.SystemClock
 class KeepAlive : Service() {
     companion object {
         private const val CHANNEL = "open"
-        private const val DISCONNECT = "net.zorglub.karst.DISCONNECT"
+        private const val DISCONNECT = "net.getkarst.app.DISCONNECT"
 
         /** What "Disconnect" in the notification does; set by the session on screen. */
         var onDisconnect: (() -> Unit)? = null

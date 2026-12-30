@@ -1,4 +1,4 @@
-package net.zorglub.karst
+package net.getkarst.app
 
 import android.app.DownloadManager
 import android.content.ContentValues

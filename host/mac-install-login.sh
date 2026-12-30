@@ -8,13 +8,17 @@
 # To take it away again:   sudo bash mac-install-login.sh remove
 set -euo pipefail
 
-AGENT="/Library/LaunchAgents/net.zorglub.karst.login.plist"
+AGENT="/Library/LaunchAgents/net.getkarst.app.login.plist"
 HOME_DIR="/Library/Application Support/Karst"
 APP="$HOME_DIR/Karst.app"
 
 if [ "$(id -u)" != "0" ]; then
   echo "Please run this with sudo: sudo bash $0"; exit 1
 fi
+# An entry under an earlier identifier starts the same copy, so it goes either way.
+for old in /Library/LaunchAgents/*.plist; do
+  [ -f "$old" ] && [ "$old" != "$AGENT" ] && grep -q "$APP/Contents/MacOS/karstd" "$old" && rm -f "$old"
+done
 if [ "${1:-}" = "remove" ]; then
   rm -f "$AGENT"; rm -rf "$HOME_DIR"
   echo "Karst no longer serves the sign-in screen."; exit 0
@@ -39,7 +43,7 @@ cat > "$AGENT" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>net.zorglub.karst.login</string>
+  <key>Label</key><string>net.getkarst.app.login</string>
   <key>ProgramArguments</key><array><string>$APP/Contents/MacOS/karstd</string></array>
   <key>EnvironmentVariables</key><dict>
     <key>KARST_LOGIN</key><string>1</string>

@@ -1,4 +1,4 @@
-package net.zorglub.karst
+package net.getkarst.app
 
 import android.content.ClipData
 import android.content.ClipboardManager
