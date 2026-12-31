@@ -656,6 +656,7 @@ static NSImage *karst_mark(void) {
     [menu addItemWithTitle:@"Show the log" action:@selector(showLog:) keyEquivalent:@""].target = self;
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:[@"Karst v" stringByAppendingString:version] action:nil keyEquivalent:@""].enabled = NO;
+    [menu addItemWithTitle:@"Quit Karst" action:@selector(quitKarst:) keyEquivalent:@""].target = self;
     _item.menu = menu;
     return self;
 }
@@ -669,6 +670,29 @@ static NSImage *karst_mark(void) {
 }
 
 // The answer may take a few seconds, so it is fetched beside the menu and shown when it is in.
+// Stops Karst until it is opened again or the next sign-in. launchd started it and would start
+// it again after a plain exit, so it is launchd that is asked to let go of it.
+- (void)quitKarst:(id)sender {
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Quit Karst?";
+    alert.informativeText = @"This Mac can't be reached until Karst is opened again or you sign in again.";
+    [alert addButtonWithTitle:@"Quit"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [NSApp activateIgnoringOtherApps:YES];
+    if ([alert runModal] != NSAlertFirstButtonReturn) return;
+    const char *name = getenv("XPC_SERVICE_NAME");
+    NSString *label = name && *name && strcmp(name, "0") != 0 && strncmp(name, "application.", 12) != 0 ? [NSString stringWithUTF8String:name] : nil;
+    if (label) {
+        NSTask *task = [NSTask new];
+        task.executableURL = [NSURL fileURLWithPath:@"/bin/launchctl"];
+        task.arguments = @[@"bootout", [NSString stringWithFormat:@"gui/%u/%@", getuid(), label]];
+        [task launchAndReturnError:nil];
+        [task waitUntilExit];
+    }
+    // Not started by launchd, or it did not end this process: a plain exit.
+    exit(0);
+}
+
 - (void)checkForUpdates:(id)sender {
     karst_pair_fn check = _check;
     if (!check) return;

@@ -455,7 +455,12 @@ fn local_answer(request: &str) -> String {
             Err(e) => format!("error {e}"),
         },
         // The list of services, for the karst command of a person who may not write it.
-        "services" => match load_state() {
+        "services" => match {
+            // Asked at this computer: with the options as they are now.
+            #[cfg(target_os = "linux")]
+            gate::refresh_options_now();
+            load_state()
+        } {
             Ok(state) => serde_json::to_string(&state.services).unwrap_or_else(|_| "[]".into()),
             Err(e) => format!("error {e}"),
         },

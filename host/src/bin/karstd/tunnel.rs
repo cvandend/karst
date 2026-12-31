@@ -342,6 +342,8 @@ async fn terminal(channel: &Channel, shared: &Shared, service: &Service, spec: &
 
 /// One device's use of the services, from its request to the end of its connection.
 pub async fn session(ctx: &Arc<Ctx>, cid: &str, device: &str, device_pub: &[u8], nc: &str, mut rx: mpsc::UnboundedReceiver<Value>) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    gate::refresh_options().await;
     let servers = ctx.ice_servers().await;
     let ways = ways(&servers).await;
     let patience = ways.patience();

@@ -20,6 +20,46 @@ pub fn apply_options() {
             return;
         }
     };
+    apply(&options);
+    *APPLIED.lock().unwrap() = Some(options);
+}
+
+/// The options that were applied last, where options are in use at all.
+static APPLIED: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+
+/// The options as they are now. Home Assistant only writes the file when the add-on starts;
+/// what was saved since is asked of its Supervisor. Elsewhere it is the file.
+fn current() -> Option<Value> {
+    if let Some(token) = std::env::var("SUPERVISOR_TOKEN").ok().filter(|t| !t.is_empty()) {
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(3))).build().into();
+        let text = agent.get("http://supervisor/addons/self/options/config").header("Authorization", &format!("Bearer {token}")).call().ok()?.body_mut().with_config().limit(1 << 20).read_to_string().ok()?;
+        let answer: Value = serde_json::from_str(&text).ok()?;
+        return answer["data"].is_object().then(|| answer["data"].clone());
+    }
+    serde_json::from_str(&std::fs::read_to_string(std::env::var_os("KARST_OPTIONS")?).ok()?).ok()
+}
+
+/// Options saved while Karst runs take effect without a restart: they are looked at again
+/// when a device connects, which is the only moment they matter. Nothing runs in between.
+pub async fn refresh_options() {
+    let _ = tokio::task::spawn_blocking(refresh_options_now).await;
+}
+
+/// The same, for a caller that may wait.
+pub fn refresh_options_now() {
+    let mut applied = APPLIED.lock().unwrap();
+    if applied.is_none() {
+        return;
+    }
+    let Some(now) = current() else { return };
+    if applied.as_ref() != Some(&now) {
+        log!("options: changed");
+        apply(&now);
+        *applied = Some(now);
+    }
+}
+
+fn apply(options: &Value) {
     let mut state = match load_state() {
         Ok(state) => state,
         Err(e) => {
@@ -43,7 +83,9 @@ pub fn apply_options() {
             match service_new(&state.services, name, url, dir) {
                 Ok(mut service) => {
                     // A service that was there keeps its id, and with it its place in the apps.
-                    if let Some(old) = before.iter().find(|o| o.name == service.name && o.url == service.url && o.dir == service.dir) {
+                    // Failing that, one of the same name: its address was edited.
+                    let same = before.iter().find(|o| o.name == service.name && o.url == service.url && o.dir == service.dir);
+                    if let Some(old) = same.or_else(|| before.iter().find(|o| o.name == service.name)) {
                         service.id = old.id.clone();
                     }
                     state.services.push(service);
