@@ -9,7 +9,7 @@ internet: it connects out to a Karst Relay and, per device, over WebRTC.
 1. Settings > Apps > Install app > menu > Repositories, add
    `https://github.com/cvandend/karst`.
 2. Install "Karst".
-3. Set `relay` in the Configuration tab and start the app.
+3. Start the app. `relay` is preset to the hosted relay (subscription); for your own relay, set it in the Configuration tab first.
 4. Open the web UI and pair a device.
 
 Architectures: amd64, aarch64.
@@ -18,7 +18,7 @@ Architectures: amd64, aarch64.
 
 | Option | |
 | --- | --- |
-| `relay` | Karst Relay address, `wss://…`. A relay key goes after `#` |
+| `relay` | Karst Relay address, `wss://…`. A relay key goes after `#`. Default: `wss://relay.getkarst.net` |
 | `name` | Name shown in the app |
 | `services` | List of `name` and `url` (`http://`, `https://`, `ssh://[user@]host[:22]`, `tcp://host:port`). Resolved and connected from this machine |
 

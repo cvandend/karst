@@ -1,7 +1,7 @@
 configuration:
   relay:
     name: Relay
-    description: Karst Relay address. Relay key after "#".
+    description: Karst Relay address. Relay key after "#". Default is the hosted relay.
   name:
     name: Name
     description: Shown in the Karst app.

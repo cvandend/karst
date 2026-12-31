@@ -18,7 +18,7 @@ ingress: true
 ingress_port: 47823
 panel_icon: mdi:lan-connect
 options:
-  relay: ""
+  relay: wss://relay.getkarst.net
   name: Home Assistant
   services:
     - name: Home Assistant
