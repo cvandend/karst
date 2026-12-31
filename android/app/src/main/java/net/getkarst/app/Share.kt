@@ -66,7 +66,21 @@ object Share {
     private const val DAYS = 30L
     private const val MARK: Byte = 1
 
-    fun newSecret(): ByteArray = ByteArray(16).also { SecureRandom().nextBytes(it) }
+    private const val CODE_MS = 15 * 60_000L
+    private var secret: ByteArray? = null
+    private var madeAt = 0L
+
+    /** The secret of the code that is shown. It stays the same for a while, so that a code that was
+     *  copied still works after the sheet was closed and opened again. */
+    fun secret(): ByteArray {
+        val now = android.os.SystemClock.elapsedRealtime()
+        secret?.let { if (now - madeAt < CODE_MS) return it }
+        madeAt = now
+        return ByteArray(16).also { SecureRandom().nextBytes(it); secret = it }
+    }
+
+    /** The code has done its work; the next one is new. */
+    fun used() { secret = null }
 
     /** The relay the two devices meet at: the one of this device's first computer. */
     fun relay(context: Context): String = Store(context).hosts().firstOrNull { isRelay(it.relay) }?.relay ?: ""
@@ -126,21 +140,32 @@ object Share {
     }
 }
 
-/** The giving side: waits at the relay, under this device's own key, for the other device. */
-class ShareOffer(private val context: Context, private val secret: ByteArray, private val relay: String, private val onAdded: (String) -> Unit, private val onLost: () -> Unit) {
+/**
+ * The giving side: waits at the relay, under this device's own key, for the other device. Android
+ * cuts the connection of an app that is not on screen, so it is made again until [close].
+ */
+class ShareOffer(private val context: Context, private val secret: ByteArray, private val relay: String, private val onAdded: (String) -> Unit, private val onOnline: (Boolean) -> Unit) {
     private val main = Handler(Looper.getMainLooper())
     private val pub = Crypto.publicKey()
     private val id = Crypto.hostId(pub)
     private var closed = false
-    private var socket: WebSocket? = null
+    @Volatile private var socket: WebSocket? = null
+    private val again = Runnable { start() }
 
+    /** Connects, or connects anew: a connection from before a pause may be dead without saying so. */
     fun start() {
+        if (closed) return
+        main.removeCallbacks(again)
+        val old = socket
+        socket = null
+        old?.close(1000, null)
         socket = Relay.http.newWebSocket(
             relayRequest(relay, "host", id),
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
                     when (msg.optString("t")) {
+                        "ready" -> main.post { if (!closed) onOnline(true) }
                         "challenge" -> webSocket.send(
                             JSONObject().put("t", "auth").put("pub", Crypto.b64(pub))
                                 .put("sig", Crypto.sign("karst1|host-auth|$id|${msg.optString("nonce")}")).toString(),
@@ -160,18 +185,24 @@ class ShareOffer(private val context: Context, private val secret: ByteArray, pr
                     }
                 }
 
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = lost()
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = lost()
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = lost(webSocket)
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = lost(webSocket)
             },
         )
     }
 
-    private fun lost() {
-        main.post { if (!closed) onLost() }
+    private fun lost(which: WebSocket) {
+        main.post {
+            if (closed || which !== socket) return@post
+            onOnline(false)
+            main.removeCallbacks(again)
+            main.postDelayed(again, 3000)
+        }
     }
 
     fun close() {
         closed = true
+        main.removeCallbacks(again)
         socket?.close(1000, null)
     }
 }
@@ -183,7 +214,7 @@ suspend fun joinShare(context: Context, code: String): List<Host> {
     val events = Channel<JSONObject>(Channel.UNLIMITED)
     val closed = CompletableDeferred<Unit>()
     val relay = Relay(meetAt, Crypto.hostId(giver), { events.trySend(it) }, { closed.complete(Unit); events.close() })
-    val waiting = "Your other device isn't showing this code any more. Please open “Add another device” there again."
+    val waiting = "Open “Add another device” on your other device and keep it open, then tap “Pair” again."
     try {
         return withTimeout(15_000) {
             var sent = false
@@ -285,17 +316,20 @@ private fun qr(text: String): Bitmap {
 @Composable
 fun ShareSheet() {
     val context = LocalContext.current
-    val secret = remember { Share.newSecret() }
+    val secret = remember { Share.secret() }
     val meetAt = remember { Share.relay(context) }
     val code = remember { Share.code(secret, meetAt) }
     val picture = remember { qr("karst:$code").asImageBitmap() }
     var added by remember { mutableStateOf<String?>(null) }
     var lost by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(Unit) {
-        val offer = ShareOffer(context, secret, meetAt, onAdded = { added = it }, onLost = { lost = true })
-        offer.start()
-        onDispose { offer.close() }
+        val offer = ShareOffer(context, secret, meetAt, onAdded = { added = it; Share.used() }, onOnline = { lost = !it })
+        // Called at once, and again each time Karst comes back on screen.
+        val watcher = androidx.lifecycle.LifecycleEventObserver { _, event -> if (event == androidx.lifecycle.Lifecycle.Event.ON_START) offer.start() }
+        lifecycle.addObserver(watcher)
+        onDispose { lifecycle.removeObserver(watcher); offer.close() }
     }
     Column(
         Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp).padding(bottom = 24.dp),
@@ -303,7 +337,7 @@ fun ShareSheet() {
     ) {
         Text("Add another device", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth())
         Text(
-            "Open Karst on your other device, tap “Add a computer” and scan this code.",
+            "Open Karst on your other device, tap “Add a computer” and scan this code. Keep this open until it is added.",
             fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 16.dp),
         )
         Image(picture, "The code for your other device", Modifier.size(240.dp).background(Color.White, RoundedCornerShape(12.dp)).padding(6.dp))
@@ -312,7 +346,7 @@ fun ShareSheet() {
                 when {
                     added != null -> "$added can now reach your computers."
                     lost -> "We couldn't reach the server. Please check your connection."
-                    copied -> "The code is copied. It only works while this is open."
+                    copied -> "The code is copied. Come back here before you tap “Pair” there."
                     else -> "Waiting for your other device…"
                 },
                 color = if (added != null) Accent else StoneLight, fontSize = 15.sp, lineHeight = 21.sp, textAlign = TextAlign.Start,
