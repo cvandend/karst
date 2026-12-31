@@ -144,6 +144,17 @@ showLook();
 // Changed on the site in another tab: this one follows when it is looked at again.
 addEventListener("focus", showLook);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) showLook(); });
+// Every computer is asked again what it has.
+$("refresh").onclick = () => {
+  askedTerminals.clear();
+  learnTries.clear();
+  listHosts();
+  const button = $("refresh");
+  button.classList.remove("busy");
+  void button.offsetWidth;
+  button.classList.add("busy");
+};
+
 $("theme").onclick = () => {
   Theme.set(Theme.now() === "light" ? "dark" : "light");
   try { localStorage.setItem("karst-theme", Theme.now()); } catch {}
@@ -419,6 +430,8 @@ class Ask {
             // Only a computer whose key belongs to its name on the relay is taken.
             if (typeof h.pub !== "string" || hex(await sha256(unb64(h.pub))).slice(0, 32) !== h.id) return;
             hosts.push({ id: h.id, name: String(h.name || "Computer"), pub: h.pub, relay: isRelay(h.relay || "") ? h.relay : this.relay, macs: Array.isArray(h.macs) ? h.macs.filter(Boolean) : [], net: h.net || "" });
+            // The phone knows which computers have no screen; no need to wait for their answer.
+            if (h.screen === false) Store.set(`screen.${h.id}`, false);
           }
           hosts.forEach((h) => Store.add(h));
           if (got.vouch) Store.set("vouch", got.vouch);
@@ -853,12 +866,22 @@ const hasScreen = (host) => Store.get(`screen.${host.id}`, true) !== false;
 
 // Each computer is asked once, when the page opens, which terminals it has.
 const askedTerminals = new Set();
+const learnTries = new Map();
 function learnTerminals(host) {
   if (askedTerminals.has(host.id) || !window.RTCPeerConnection) return;
   askedTerminals.add(host.id);
+  let answered = false;
   const tunnel = new Tunnel(host, {
-    state: () => {},
+    // No answer this time (the computer was busy or away): it is asked again later, at most
+    // a few times, so that a wrong first guess does not stay until the page is reloaded.
+    state: (state) => {
+      if (state !== "ended" || answered) return;
+      const tries = (learnTries.get(host.id) || 0) + 1;
+      learnTries.set(host.id, tries);
+      if (tries < 4) setTimeout(() => { askedTerminals.delete(host.id); learnTerminals(host); }, 5000 * tries);
+    },
     services: (list, screen) => {
+      answered = true;
       const now = list.filter(isTerminal).map(({ id, name, url }) => ({ id, name, url }));
       const pages = list.length - now.length;
       tunnel.close();

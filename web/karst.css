@@ -100,6 +100,11 @@ button:disabled { opacity: 0.5; cursor: default; }
 #account-link { display: flex; padding: 8px; border-radius: 8px; color: var(--ink); margin-left: auto; }
 #account-link:not([hidden]) + #theme { margin-left: -6px; }
 #account-link:hover { background: var(--stone-up); }
+#refresh { margin-left: auto; background: none; padding: 8px; color: var(--ink); display: flex; }
+#refresh:hover { background: var(--stone-up); }
+#refresh.busy svg { animation: refresh-turn 0.8s linear; }
+@keyframes refresh-turn { to { transform: rotate(360deg); } }
+#refresh + #account-link:not([hidden]), #refresh ~ #theme { margin-left: -6px; }
 #theme .sun { display: var(--sun); }
 #theme .moon { display: var(--moon); }
 
